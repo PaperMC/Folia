@@ -3,20 +3,16 @@ From: Jason Penilla <11360596+jpenilla@users.noreply.github.com>
 Date: Wed, 18 Nov 2026 16:17:57 -0700
 Subject: [PATCH] Paper map PR file patch changes
 
-File patch changes from PaperMC/Paper#14499 and PaperMC/Paper#14500, which the following feature patches apply on top of. Drop this and the following two patches once those are merged.
+File patch changes from PaperMC/Paper#14500, which the following feature patch applies on top of. Drop this and the following patch once that is merged.
 
 diff --git a/io/papermc/paper/FeatureHooks.java b/io/papermc/paper/FeatureHooks.java
-index fa322df502d1e6c6d603730372c572f62e70306a..9f6f20f49acef0f9ad6927ff32d640478b01281a 100644
+index 9210be4ad782db1c81630042ecc9db31ad4dbd20..c77fd7401f713d422212cd01d54196b45a43267d 100644
 --- a/io/papermc/paper/FeatureHooks.java
 +++ b/io/papermc/paper/FeatureHooks.java
-@@ -140,6 +140,17 @@ public final class FeatureHooks {
-         return ret.entrySet().stream().collect(com.google.common.collect.ImmutableMap.toImmutableMap(Map.Entry::getKey, (entry) -> entry.getValue().build()));
+@@ -144,6 +144,13 @@ public final class FeatureHooks {
+         return data.isMarkerHiddenFrom(decorationKey, viewerName); // Paper - Rework map holder tracking
      }
  
-+    public static boolean isMapMarkerHiddenFrom(final net.minecraft.world.level.saveddata.maps.MapItemSavedData data, final String decorationKey, final String viewerName) {
-+        return false;
-+    }
-+
 +    public static void markMapDirty(final net.minecraft.world.level.saveddata.maps.MapItemSavedData data) {
 +        data.setDirty();
 +    }
@@ -27,71 +23,3 @@ index fa322df502d1e6c6d603730372c572f62e70306a..9f6f20f49acef0f9ad6927ff32d64047
      public static int getViewDistance(net.minecraft.server.level.ServerLevel level) {
          return level.moonrise$getPlayerChunkLoader().getAPIViewDistance(); // Paper - rewrite chunk system
      }
-diff --git a/net/minecraft/server/level/ServerEntity.java b/net/minecraft/server/level/ServerEntity.java
-index e46f95b19da1c14f240ec6697f22b5e220e0a835..d710f6b5d8f87da2cd98a4ca7ee07a92d73aa232 100644
---- a/net/minecraft/server/level/ServerEntity.java
-+++ b/net/minecraft/server/level/ServerEntity.java
-@@ -133,8 +133,7 @@ public class ServerEntity {
-                 MapId id = frame.cachedMapId; // Paper - Perf: Cache map ids on item frames
-                 MapItemSavedData data = MapItem.getSavedData(id, this.level);
-                 if (data != null) {
--                    for (final net.minecraft.server.network.ServerPlayerConnection connection : this.trackedPlayers) { // Paper
--                        final ServerPlayer player = connection.getPlayer(); // Paper
-+                    for (ServerPlayer player : this.level.players()) {
-                         data.tickCarriedBy(player, itemStack, frame);
-                         Packet<?> packet = data.getUpdatePacket(id, player);
-                         if (packet != null) {
-diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
-index 78a90480c02a09c63b745c3dd0c9159509532193..1b45567a18299af2fc4ef9fba80905810bcbb6d0 100644
---- a/net/minecraft/server/level/ServerLevel.java
-+++ b/net/minecraft/server/level/ServerLevel.java
-@@ -3162,21 +3162,6 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
-         public void onTrackingEnd(final Entity entity) {
-             org.spigotmc.AsyncCatcher.catchOp("entity unregister"); // Spigot
-             // Spigot start
--            if (entity instanceof Player player) {
--                SavedDataStorage storage = getServer().getDataStorage();
--                for (final Optional<net.minecraft.world.level.saveddata.SavedData> savedData : storage.cache.values()) {
--                    if (savedData.isEmpty() || !(savedData.get() instanceof MapItemSavedData map)) {
--                        continue;
--                    }
--
--                    net.minecraft.world.level.saveddata.maps.MapItemSavedData.HoldingPlayer holder = map.carriedByPlayers.remove(player);
--                    if (holder != null && map.carriedBy.remove(holder)) {
--                        map.decorations.remove(player.getName().getString());
--                    }
--                }
--            }
--            // Spigot end
--            // Spigot start
-             if (entity.getBukkitEntity() instanceof org.bukkit.inventory.InventoryHolder && (!(entity instanceof ServerPlayer) || entity.getRemovalReason() != Entity.RemovalReason.KILLED)) { // SPIGOT-6876: closeInventory clears death message
-                 // Paper start - Fix merchant inventory not closing on entity removal
-                 if (entity.getBukkitEntity() instanceof org.bukkit.inventory.Merchant merchant && merchant.getTrader() != null) {
-diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
-index 1137be30f125cb79f05f3e5c104cdf8cca979ff1..a92d8bc6b8f402696239e991346f8a8ad338558f 100644
---- a/net/minecraft/server/level/ServerPlayer.java
-+++ b/net/minecraft/server/level/ServerPlayer.java
-@@ -2742,21 +2742,14 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
-     @Override
-     public @Nullable ItemEntity drop(final ItemStack itemStack, final boolean thrownFromHand, final Prediction prediction, final boolean callEvent, final java.util.function.@Nullable Consumer<org.bukkit.entity.Item> entityOperation) { // Paper - Extend dropItem API
-         ItemEntity entity = super.drop(itemStack, thrownFromHand, prediction, callEvent, entityOperation); // Paper - Extend dropItem API
--        ItemStack droppedItemStack = entity != null ? entity.getItem() : ItemStack.EMPTY; // Paper - move up
-         if (thrownFromHand) {
-+            ItemStack droppedItemStack = entity != null ? entity.getItem() : ItemStack.EMPTY;
-             if (!droppedItemStack.isEmpty()) {
-                 this.awardStat(Stats.ITEM_DROPPED.get(droppedItemStack.getItem()), droppedItemStack.getCount()); // Paper - use size from dropped item
-                 this.awardStat(Stats.DROP);
-             }
-         }
--        // Paper start - remove player from map on drop
--        if (droppedItemStack.getItem() instanceof MapItem) {
--            final MapItemSavedData mapData = MapItem.getSavedData(droppedItemStack, this.level());
--            if (mapData != null) {
--                mapData.tickCarriedBy(this, droppedItemStack, null);
--            }
--        }
--        // Paper end - remove player from map on drop
-+
-         return entity;
-     }
- 
