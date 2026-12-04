@@ -14840,7 +14840,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
          if (!this.level().paperConfig().scoreboards.allowNonPlayerEntitiesOnScoreboards && !(this instanceof Player)) { return null; } // Paper - Perf: Disable Scoreboards for non players by default
          return this.level().getScoreboard().getPlayersTeam(this.getScoreboardName());
      }
-@@ -4201,7 +4235,792 @@ public abstract class Entity
+@@ -4201,7 +4235,794 @@ public abstract class Entity
          this.portalProcess = oldEntity.portalProcess;
      }
  
@@ -15062,6 +15062,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
 +                    );
 +                    List<EntityTreeNode> fullTree = passengerTree.getFullTree();
 +                    for (EntityTreeNode node : fullTree) {
++                        node.root.resetStoredPositions();
 +                        node.root.placeSingleSync(originWorld, destination, node, teleportFlags);
 +                    }
 +
@@ -15153,6 +15154,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
 +            this.setPosRaw(pos.x, pos.y, pos.z);
 +        }
 +        this.setOldPosAndRot();
++        this.resetStoredPositions();
 +    }
 +
 +    protected final Entity transformForAsyncTeleport(TeleportTransition telpeort) {
@@ -15633,7 +15635,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
          // Paper start - Fix item duplication and teleport issues
          if ((!this.isAlive() || !this.valid) && (transition.newLevel() != this.level)) {
              LOGGER.warn("Illegal Entity Teleport {} to {}:{}", this, transition.newLevel(), transition.position(), new Throwable());
-@@ -4420,6 +5239,12 @@ public abstract class Entity
+@@ -4420,6 +5241,12 @@ public abstract class Entity
          }
      }
  
@@ -15646,7 +15648,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
      protected void removeAfterChangingDimensions() {
          this.setRemoved(Entity.RemovalReason.CHANGED_DIMENSION, null); // CraftBukkit - add Bukkit remove cause
          if (this instanceof Leashable leashable && leashable.isLeashed()) { // Paper - only call if it is leashed
-@@ -4764,6 +5589,12 @@ public abstract class Entity
+@@ -4764,6 +5591,12 @@ public abstract class Entity
      }
  
      public void startSeenByPlayer(final ServerPlayer player) {
@@ -15659,7 +15661,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
      }
  
      public void stopSeenByPlayer(final ServerPlayer player) {
-@@ -4773,6 +5604,12 @@ public abstract class Entity
+@@ -4773,6 +5606,12 @@ public abstract class Entity
              new io.papermc.paper.event.player.PlayerUntrackEntityEvent(player.getBukkitEntity(), this.getBukkitEntity()).callEvent();
          }
          // Paper end - entity tracking events
@@ -15672,7 +15674,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
      }
  
      public float rotate(final Rotation rotation) {
-@@ -5182,7 +6019,8 @@ public abstract class Entity
+@@ -5182,7 +6021,8 @@ public abstract class Entity
              return;
          }
          // Paper end - Block invalid positions and bounding box
@@ -15682,7 +15684,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
              synchronized (this.posLock) { // Paper - detailed watchdog information
              this.position = new Vec3(x, y, z);
              } // Paper - detailed watchdog information
-@@ -5215,7 +6053,7 @@ public abstract class Entity
+@@ -5215,7 +6055,7 @@ public abstract class Entity
          }
          // Paper start - Block invalid positions and bounding box; don't allow desync of pos and AABB
          // hanging has its own special logic
@@ -15691,7 +15693,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
              this.setBoundingBox(this.makeBoundingBox());
          }
          // Paper end - Block invalid positions and bounding box
-@@ -5334,6 +6172,12 @@ public abstract class Entity
+@@ -5334,6 +6174,12 @@ public abstract class Entity
          return this.removalReason != null;
      }
  
@@ -15704,7 +15706,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
      public Entity.@Nullable RemovalReason getRemovalReason() {
          return this.removalReason;
      }
-@@ -5348,6 +6192,9 @@ public abstract class Entity
+@@ -5348,6 +6194,9 @@ public abstract class Entity
          // Paper end - rewrite chunk system
          org.bukkit.craftbukkit.event.CraftEventFactory.callEntityRemoveEvent(this, cause); // CraftBukkit
          final boolean alreadyRemoved = this.removalReason != null; // Paper - Folia schedulers
@@ -15714,7 +15716,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
          if (this.removalReason == null) {
              this.removalReason = reason;
              this.removeEventCause = cause; // Paper
-@@ -5376,6 +6223,10 @@ public abstract class Entity
+@@ -5376,6 +6225,10 @@ public abstract class Entity
          // Paper end
      }
  
@@ -15725,7 +15727,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
      // Paper start - Folia schedulers
      /**
       * Invoked only when the entity is truly removed from the server, never to be added to any world.
-@@ -5387,7 +6238,7 @@ public abstract class Entity
+@@ -5387,7 +6240,7 @@ public abstract class Entity
      // Paper end - Folia schedulers
      // Paper start - optimise Folia entity scheduler
      public final void registerScheduler() {
