@@ -17140,16 +17140,24 @@ index 4abbb6a8029f6c77fdbeda9376d3d5cc5970896d..0d6739bfc20a93367944eeca3a23b381
              Entity owner = this.owner != null ? findOwnerIncludingDeadPlayer(serverLevel, this.owner.getUUID()) : null;
              if (owner instanceof ServerPlayer serverPlayer
                  && !owner.isAlive()
-+                && (serverPlayer.isDeadOrDying() || serverPlayer.getRemovalReason() != Entity.RemovalReason.CHANGED_DIMENSION) // Folia - region threading - owner is temporarily removed while teleporting
++                && shouldDiscardForOwner(serverPlayer) // Folia - region threading - ignore non-destructive removals (teleporting / disconnecting) and avoid TOCTOU with unsetRemoved()
                  && !serverPlayer.wonGame
                  && serverPlayer.level().getGameRules().get(GameRules.ENDER_PEARLS_VANISH_ON_DEATH)) {
                  this.discard(org.bukkit.event.entity.EntityRemoveEvent.Cause.DESPAWN); // CraftBukkit - add Bukkit remove cause
-@@ -201,7 +287,15 @@ public class ThrownEnderpearl extends ThrowableItemProjectile {
+@@ -201,7 +287,23 @@ public class ThrownEnderpearl extends ThrowableItemProjectile {
          }
      }
  
 -    private void playSound(final Level level, final Vec3 position) {
 +    // Folia start - region threading
++    private static boolean shouldDiscardForOwner(final ServerPlayer serverPlayer) {
++        if (serverPlayer.isDeadOrDying()) {
++            return true;
++        }
++        final Entity.RemovalReason removalReason = serverPlayer.getRemovalReason();
++        return removalReason != null && removalReason.shouldDestroy();
++    }
++
 +    @Override
 +    public void preChangeDimension() {
 +        super.preChangeDimension();
