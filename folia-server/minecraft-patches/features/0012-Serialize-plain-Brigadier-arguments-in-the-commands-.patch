@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Splosh <62847990+SkippyzNJiff@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 16:58:25 -0500
+Subject: [PATCH] Serialize plain Brigadier arguments in the commands packet
+
+26.4 only serializes arguments that wrap one of its own argument types, so a
+node a plugin adds with a plain Brigadier type (string, integer and the like)
+made building the commands packet throw for every player. On Paper players
+lose command suggestions; on Folia the exception escaped the player's region
+tick and stopped the server. Plain types now map to the vanilla argument they
+match, anything else is sent as a greedy string, and a tree that still can't
+be built is logged instead of failing the region.
+
+diff --git a/net/minecraft/commands/Commands.java b/net/minecraft/commands/Commands.java
+index f577afb12adf5297d16ec695368b304c90c8949a..6e0efcc0af5db200be51fddfc3d879ecfe483289 100644
+--- a/net/minecraft/commands/Commands.java
++++ b/net/minecraft/commands/Commands.java
+@@ -495,7 +495,15 @@ public class Commands {
+                     }
+                 }
+ 
+-                updatedPlayer.connection.send(new net.minecraft.network.protocol.game.ClientboundCommandsPacket(usableCommandRoot, SuggestionBox.COMMAND_NODE_INSPECTOR));
++                // a tree that can't be sent costs the player their suggestions, never their region
++                final net.minecraft.network.protocol.game.ClientboundCommandsPacket packet;
++                try {
++                    packet = new net.minecraft.network.protocol.game.ClientboundCommandsPacket(usableCommandRoot, SuggestionBox.COMMAND_NODE_INSPECTOR);
++                } catch (final RuntimeException ex) {
++                    LOGGER.error("Could not send the command tree to {}", updatedPlayer.getScoreboardName(), ex);
++                    return;
++                }
++                updatedPlayer.connection.send(packet);
+             }, null, 1L);
+             // Folia end - region threading
+         });
+diff --git a/net/minecraft/commands/arguments/SerializableArgument.java b/net/minecraft/commands/arguments/SerializableArgument.java
+index e3f45f0f55a9c7c575ee153afc3ee07aad0bb8c5..8a885e411498f0658fb8b3199307e136f7751a96 100644
+--- a/net/minecraft/commands/arguments/SerializableArgument.java
++++ b/net/minecraft/commands/arguments/SerializableArgument.java
+@@ -36,11 +36,39 @@ public interface SerializableArgument<T> {
+     static <T> SerializableArgument.BrigadierWrapper<T> castOrThrow(final ArgumentType<T> original) {
+         if (original instanceof SerializableArgument.BrigadierWrapper<T> wrapper) {
+             return wrapper;
++        // Folia start - plugins still put plain brigadier arguments in the tree, which broke the commands packet for every player
+         } else {
+-            throw new UnsupportedOperationException("Invalid argument type: " + original);
++            return (SerializableArgument.BrigadierWrapper<T>) fromPlainBrigadier(original).toBrigadier();
+         }
++        // Folia end - plugins still put plain brigadier arguments in the tree, which broke the commands packet for every player
+     }
+ 
++    // Folia start - plugins still put plain brigadier arguments in the tree, which broke the commands packet for every player
++    private static SerializableArgument<?> fromPlainBrigadier(final ArgumentType<?> original) {
++        return switch (original) {
++            case com.mojang.brigadier.arguments.BoolArgumentType ignored -> BooleanArgument.INSTANCE;
++            case com.mojang.brigadier.arguments.IntegerArgumentType type -> new IntegerArgument(bounds(type.getMinimum(), type.getMaximum(), Integer.MIN_VALUE, Integer.MAX_VALUE));
++            case com.mojang.brigadier.arguments.LongArgumentType type -> new LongArgument(bounds(type.getMinimum(), type.getMaximum(), Long.MIN_VALUE, Long.MAX_VALUE));
++            case com.mojang.brigadier.arguments.FloatArgumentType type -> new FloatArgument(bounds(type.getMinimum(), type.getMaximum(), -Float.MAX_VALUE, Float.MAX_VALUE));
++            case com.mojang.brigadier.arguments.DoubleArgumentType type -> new DoubleArgument(bounds(type.getMinimum(), type.getMaximum(), -Double.MAX_VALUE, Double.MAX_VALUE));
++            case com.mojang.brigadier.arguments.StringArgumentType type -> switch (type.getType()) {
++                case SINGLE_WORD -> StringArgument.Word.INSTANCE;
++                case QUOTABLE_PHRASE -> StringArgument.Quoted.INSTANCE;
++                case GREEDY_PHRASE -> StringArgument.Greedy.INSTANCE;
++            };
++            // a custom type the client can't know, it takes the rest of the line as text
++            default -> StringArgument.Greedy.INSTANCE;
++        };
++    }
++
++    private static <N extends Comparable<N>> net.minecraft.advancements.predicates.MinMaxBounds.Bounds<N> bounds(final N min, final N max, final N lowest, final N highest) {
++        return new net.minecraft.advancements.predicates.MinMaxBounds.Bounds<>(
++            min.compareTo(lowest) <= 0 ? java.util.Optional.empty() : java.util.Optional.of(min),
++            max.compareTo(highest) >= 0 ? java.util.Optional.empty() : java.util.Optional.of(max)
++        );
++    }
++    // Folia end - plugins still put plain brigadier arguments in the tree, which broke the commands packet for every player
++
+     static <T> SerializableArgument<T> unwrapOrThrow(final ArgumentType<T> original) {
+         return castOrThrow(original).argument();
+     }
