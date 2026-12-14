@@ -1,0 +1,286 @@
+--- /dev/null
++++ b/io/papermc/paper/threadedregions/worlds/LevelAwareRegionScheduler.java
+@@ -1,0 +_,283 @@
++package io.papermc.paper.threadedregions.worlds;
++
++import ca.spottedleaf.concurrentutil.collection.MultiThreadedQueue;
++import ca.spottedleaf.concurrentutil.scheduler.SchedulableTick;
++import ca.spottedleaf.concurrentutil.scheduler.SchedulableTickHack;
++import ca.spottedleaf.concurrentutil.scheduler.Scheduler;
++
++import java.util.Set;
++import java.util.concurrent.CopyOnWriteArraySet;
++import java.util.concurrent.atomic.AtomicBoolean;
++import java.util.concurrent.atomic.AtomicInteger;
++import java.util.concurrent.TimeUnit;
++import java.util.function.BooleanSupplier;
++
++public class LevelAwareRegionScheduler extends Scheduler {
++    private final Scheduler parent;
++    private final AtomicBoolean halted = new AtomicBoolean(false);
++
++    private final AtomicInteger activeCount = new AtomicInteger(0);
++    private final MultiThreadedQueue<Runnable> haltedCallbacks = new MultiThreadedQueue<>();
++    private final Set<WrappedTask> managedTasks = new CopyOnWriteArraySet<>();
++
++    private final AtomicBoolean fullyExited = new AtomicBoolean(false);
++
++    public LevelAwareRegionScheduler(Scheduler parent) {
++        this.parent = parent;
++    }
++
++    private void allTaskExitedCallback() {
++        try {
++            Runnable callback;
++            while ((callback = this.haltedCallbacks.pollOrBlockAdds()) != null) {
++                callback.run();
++            }
++        } finally {
++            this.fullyExited.set(true);
++        }
++    }
++
++    public boolean isFullyExited() {
++        return this.fullyExited.get();
++    }
++
++    public boolean addHaltCallback(Runnable task) {
++        return this.haltedCallbacks.offer(task);
++    }
++
++    public boolean isHaltSignalled() {
++        return this.halted.get();
++    }
++
++    public boolean isAllHalted() {
++        return this.haltedCallbacks.isAddBlocked();
++    }
++
++    // the parent is already shut down and no tasks will be executed, so just directly retire all callbacks
++    public void onParentHalted() {
++        this.halted.set(true);
++
++        this.allTaskExitedCallback();
++    }
++
++    private final class WrappedTask extends SchedulableTick {
++        private final SchedulableTick handle;
++        private final AtomicBoolean thisHalted = new AtomicBoolean(false);
++
++        private WrappedTask(SchedulableTick handle) {
++            this.handle = handle;
++
++            // resync deadline
++            SchedulableTickHack.setScheduledStart(this, SchedulableTickHack.getScheduledStart(this.handle));
++        }
++
++        public void register() {
++            LevelAwareRegionScheduler.this.activeCount.getAndIncrement();
++            LevelAwareRegionScheduler.this.managedTasks.add(this);
++        }
++
++        // Folia start - single retirement path shared by runTick/runTasks/cancel/handleParentHalted:
++        // CAS the halted flag, drop the active count and fire the exit callback when this was the
++        // last task of an already-halted scheduler
++        private void retire() {
++            if (!this.thisHalted.compareAndSet(false, true)) {
++                return;
++            }
++
++            final int remaining = LevelAwareRegionScheduler.this.activeCount.decrementAndGet();
++            LevelAwareRegionScheduler.this.managedTasks.remove(this);
++
++            if (remaining == 0 && LevelAwareRegionScheduler.this.halted.get()) {
++                LevelAwareRegionScheduler.this.allTaskExitedCallback();
++            }
++        }
++        // Folia end
++
++        private void handleParentHalted() {
++            this.retire();
++        }
++
++        @Override
++        public boolean runTick() {
++            if (LevelAwareRegionScheduler.this.halted.get()) {
++                this.handleParentHalted();
++
++                return false;
++            }
++
++            final boolean notCancelled = this.handle.runTick();
++
++            // a task may finish naturally in the small window where halt() has already
++            // been signalled but this task passed the halted check; still account for it
++            // so that fullyExited is guaranteed to be set once the last task retires
++            if (!notCancelled) {
++                this.retire();
++            }
++
++            // resync deadline
++            SchedulableTickHack.setScheduledStart(this, SchedulableTickHack.getScheduledStart(this.handle));
++            return notCancelled;
++        }
++
++        @Override
++        public boolean hasTasks() {
++            return this.handle.hasTasks() || LevelAwareRegionScheduler.this.halted.get();
++        }
++
++        @Override
++        public boolean runTasks(BooleanSupplier canContinue) {
++            if (LevelAwareRegionScheduler.this.halted.get()) {
++                this.handleParentHalted();
++
++                return false;
++            }
++
++            final boolean notCancelled = this.handle.runTasks(canContinue);
++
++            if (!notCancelled) {
++                this.retire();
++            }
++
++            return notCancelled;
++        }
++    }
++
++    @Override
++    public Thread[] getAliveThreads() {
++        return this.parent.getAliveThreads();
++    }
++
++    @Override
++    public Thread[] getCoreThreads() {
++        return this.parent.getCoreThreads();
++    }
++
++    @Override
++    public void halt() {
++        if (!this.halted.compareAndSet(false, true)) {
++            return;
++        }
++
++        // the parent schedule has its ability to handle notify when task is already canceled
++        // so just do it directly
++        for (WrappedTask task : this.managedTasks) {
++            this.parent.notifyTasks(task);
++        }
++
++        if (this.activeCount.get() == 0) {
++            this.allTaskExitedCallback();
++        }
++    }
++
++    @Override
++    public boolean join(long msToWait) {
++        try {
++            return this.joinImpl(msToWait, false);
++        } catch (InterruptedException e) {
++            throw new IllegalStateException("Interrupted while waiting for scheduler termination", e);
++        }
++    }
++
++    @Override
++    public boolean joinInterruptable(long msToWait) throws InterruptedException {
++        return this.joinImpl(msToWait, true);
++    }
++
++    /**
++     * Waits until this level scheduler has stopped being active: {@link #halt()} has been signalled
++     * and every registered task has retired.
++     * <p>
++     * The worker threads are owned by the parent (global) scheduler and stay alive for the whole
++     * server lifetime, so waiting for them would make this method always time out. Callers use it to
++     * confirm that no further tasks will be submitted or executed for this level.
++     *
++     * @param msToWait      maximum time to wait, in milliseconds; values &le; 0 wait indefinitely
++     * @param interruptable whether an interrupt aborts the wait by throwing {@link InterruptedException};
++     *                      otherwise the interrupt is remembered, the wait continues and the
++     *                      interrupt flag is restored before returning
++     * @return {@code true} if the scheduler became inactive in time, {@code false} on timeout
++     */
++    private boolean joinImpl(long msToWait, boolean interruptable) throws InterruptedException {
++        final long deadlineNanos = msToWait > 0L ? System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(msToWait) : Long.MAX_VALUE;
++
++        boolean interrupted = false;
++        for (; ; ) {
++            if (this.halted.get() && this.activeCount.get() == 0) {
++                break;
++            }
++
++            final long remainingNanos = deadlineNanos - System.nanoTime();
++            if (remainingNanos <= 0L) {
++                return false;
++            }
++
++            try {
++                // cap each wait so a missed wakeup cannot stall the loop forever
++                final long sleepMillis = Math.min(remainingNanos / 1_000_000L, 5L);
++                if (sleepMillis > 0L) {
++                    Thread.sleep(sleepMillis);
++                } else {
++                    Thread.yield();
++                }
++            } catch (InterruptedException e) {
++                if (interruptable) {
++                    throw e;
++                }
++                interrupted = true;
++            }
++        }
++
++        if (interrupted) {
++            Thread.currentThread().interrupt();
++        }
++
++        return true;
++    }
++
++    @Override
++    public void schedule(SchedulableTick tick) {
++        if (this.halted.get()) {
++            return;
++        }
++
++        final WrappedTask toSchedule = new WrappedTask(tick);
++
++        if (!SchedulableTickHack.setState(tick, toSchedule)) {
++            throw new IllegalStateException("Already scheduled!");
++        }
++
++        toSchedule.register();
++
++        this.parent.schedule(toSchedule);
++    }
++
++    @Override
++    public void notifyTasks(SchedulableTick tick) {
++        if (this.halted.get()) {
++            return;
++        }
++
++        final WrappedTask wrapped = SchedulableTickHack.getState(tick);
++
++        if (wrapped != null) {
++            this.parent.notifyTasks(wrapped);
++        }
++    }
++
++    @Override
++    public boolean cancel(SchedulableTick tick) {
++        final WrappedTask wrapped = SchedulableTickHack.getState(tick);
++
++        if (wrapped != null) {
++            final boolean cancelled = this.parent.cancel(wrapped);
++
++            if (cancelled) {
++                wrapped.retire();
++            }
++
++            return cancelled;
++        }
++
++        return false;
++    }
++}
