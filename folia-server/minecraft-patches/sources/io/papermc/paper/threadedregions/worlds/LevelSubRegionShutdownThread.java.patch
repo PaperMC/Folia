@@ -1,0 +1,379 @@
+--- /dev/null
++++ b/io/papermc/paper/threadedregions/worlds/LevelSubRegionShutdownThread.java
+@@ -1,0 +_,376 @@
++package io.papermc.paper.threadedregions.worlds;
++
++import ca.spottedleaf.concurrentutil.completable.CallbackCompletable;
++import ca.spottedleaf.moonrise.common.util.WorldUtil;
++import io.papermc.paper.threadedregions.*;
++import io.papermc.paper.threadedregions.entity.TeleportRecord;
++import net.minecraft.network.DisconnectionDetails;
++import net.minecraft.network.chat.Component;
++import net.minecraft.server.MinecraftServer;
++import net.minecraft.server.level.ServerLevel;
++import net.minecraft.server.level.ServerPlayer;
++import net.minecraft.world.entity.Entity;
++import net.minecraft.world.level.ChunkPos;
++import net.minecraft.world.phys.Vec3;
++import org.bukkit.event.player.PlayerTeleportEvent;
++import org.jetbrains.annotations.NotNull;
++
++import java.time.Duration;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Objects;
++import java.util.concurrent.CompletableFuture;
++import java.util.concurrent.ExecutionException;
++import java.util.concurrent.TimeUnit;
++import java.util.concurrent.TimeoutException;
++
++public class LevelSubRegionShutdownThread extends RegionShutdownThread {
++    private final ServerLevel toUnload;
++    private final CallbackCompletable<ServerLevel> unloadCallback = new CallbackCompletable<>();
++
++    @NotNull
++    private Duration schedulerHaltTimeout = Duration.ZERO;
++    private boolean doSaving = true;
++    private boolean started = false;
++
++    /**
++     * Bound for the pending task drain: queued tasks are allowed to reschedule themselves, so the
++     * drain gives up after this many sweeps and reports whatever is left instead of never finishing.
++     */
++    private static final int MAX_PENDING_TASK_DRAIN_PASSES = 64;
++
++    public LevelSubRegionShutdownThread(String name, ServerLevel toUnload) {
++        super(name);
++        this.toUnload = toUnload;
++    }
++
++    public void applySettings(
++            Duration schedulerHaltTimeout,
++            boolean doSaving
++    ) {
++        Objects.requireNonNull(schedulerHaltTimeout);
++
++        RegionizedServer.ensureGlobalTickThread("Apply world shutdown settings off global region!");
++
++        this.schedulerHaltTimeout = schedulerHaltTimeout;
++        this.doSaving = doSaving;
++    }
++
++    public CallbackCompletable<ServerLevel> getUnloadCallback() {
++        return this.unloadCallback;
++    }
++
++    public boolean startUnloading() {
++        if (this.started) {
++            return false;
++        }
++
++        this.started = true;
++        this.start();
++        return true;
++    }
++
++    @Override
++    public void run() {
++        LOGGER.info("Beginning unload task of level {}.", this.toUnload.dimension());
++
++        this.toUnload.levelUnloadStateLock.blockReadingReferencing(); // stop accepting any new reading reference prely
++
++        final boolean shutdownWriteLockHeld = this.toUnload.levelUnloadStateLock.acquireWrite();
++        if (!shutdownWriteLockHeld) {
++            // already unreachable
++            LOGGER.info("Level {} is already unloaded during global shutdown! Quitting.", this.toUnload.dimension());
++            return;
++        }
++
++        final CompletableFuture<Void> haltCallbackTask = new CompletableFuture<>();
++
++        if (!this.toUnload.levelScheduler.addHaltCallback(() -> haltCallbackTask.complete(null))) {
++            haltCallbackTask.complete(null);
++        }
++
++        this.toUnload.levelScheduler.halt();
++
++        // wait full scheduler exit
++        try {
++            if (this.schedulerHaltTimeout != Duration.ZERO) {
++                try {
++                    haltCallbackTask.get(this.schedulerHaltTimeout.toNanos(), TimeUnit.NANOSECONDS);
++                } catch (InterruptedException e) {
++                    LOGGER.error("Shutdown thread was interrupted by another threads! An incorrect nms call?", e);
++                } catch (TimeoutException e) {
++                    LOGGER.warn("Timed out for waiting scheduler exit of level {}! Forcing unloading.", this.toUnload.dimension());
++                } catch (ExecutionException e) {
++                    LOGGER.error("Exception caught while waiting scheduler exit!", e);
++                }
++            } else {
++                haltCallbackTask.join();
++            }
++        } catch (Throwable ex) {
++            LOGGER.error("Exception caught while await sub scheduler termination of level !", ex);
++        }
++
++        LOGGER.info("Halted sub scheduler of level {}.", this.toUnload.dimension());
++
++        try {
++            // Everything queued through Folia's task queues must run before the chunk system and the
++            // level itself go away, otherwise it is dropped without ever executing.
++            this.completePendingTasks();
++        } catch (final Throwable ex) {
++            LOGGER.error("Exception caught while completing pending tasks of level {}", this.toUnload.dimension(), ex);
++        }
++
++        try {
++            this.handleOnHalted();
++        } catch (Throwable ex) {
++            LOGGER.error("Exception caught while processing unload logics!", ex);
++        } finally {
++            this.doRemoveLevel();
++            this.finalizeLock();
++            this.retireCallback();
++        }
++    }
++
++    private void doRemoveLevel() {
++        LOGGER.info("Removing level...");
++        RegionizedServer.getInstance().addTask(() -> {
++            MinecraftServer.getServer().removeLevel(this.toUnload);
++            RegionizedServer.getInstance().removeWorld(this.toUnload);
++
++            LOGGER.info("Removed level");
++        });
++    }
++
++    public void waitForComplete() {
++        try {
++            this.join();
++        } catch (InterruptedException e) {
++            throw new RuntimeException(e);
++        }
++    }
++
++    private void retireCallback() {
++        this.unloadCallback.complete(this.toUnload);
++    }
++
++    private void finalizeLock() {
++        LOGGER.info("Leaving finalization safe point area of level {}", this.toUnload.dimension());
++        this.toUnload.levelUnloadStateLock.acquireUnreachable();
++    }
++
++    /**
++     * Runs the tasks still queued for this level.
++     *
++     * <p>Folia replaces the main thread executor with chunk-system-backed scheduling: work submitted
++     * through {@code RegionizedServer#getTaskQueue()} lands either in the world-global queue
++     * ({@code scheduleChunkTaskEventually}) or in the owning region's tick/chunk task queue. Once the
++     * level scheduler is halted no region drains those queues any more, so without this pass the queued
++     * work - including chunk status callbacks registered by {@code scheduleChunkLoad} - would be lost.
++     *</p>
++     *
++     * <p>The drain runs on this shutdown thread with the region context set, mirroring what
++     * {@link RegionShutdownThread} does while finishing teleports or saving chunks, so the per-region
++     * tick-thread checks behave as they do during a normal region shutdown.</p>
++     */
++    private void completePendingTasks() {
++        boolean sawTasks = false;
++        boolean progressed = false;
++
++        final List<ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData>> regions =
++            new ArrayList<>();
++
++        for (int pass = 0; pass < MAX_PENDING_TASK_DRAIN_PASSES; ++pass) {
++            regions.clear();
++            this.toUnload.regioniser.computeForAllRegions(regions::add); // COW
++
++            boolean progressThisPass = false;
++
++            try {
++                while (this.toUnload.taskQueueRegionData.executeGlobalChunkTask()) {
++                    progressThisPass = true;
++                    sawTasks = true;
++                }
++            } catch (final Throwable thr) {
++                sawTasks = true;
++                LOGGER.error("Failed to complete a global chunk task of level {}", this.toUnload.dimension(), thr);
++            }
++
++            for (final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region : regions) {
++                final RegionizedTaskQueue.RegionTaskQueueData taskQueue = region.getData().getTaskQueueData();
++                if (!taskQueue.hasTasks()) {
++                    continue;
++                }
++
++                sawTasks = true;
++                this.shuttingDown = region;
++                try {
++                    taskQueue.drainTasks();
++                    progressThisPass = true;
++                } catch (final Throwable thr) {
++                    LOGGER.error(
++                        "Failed to complete pending tasks of region around chunk {} in level {}",
++                        region.getCenterChunk(), this.toUnload.dimension(), thr
++                    );
++                } finally {
++                    this.shuttingDown = null;
++                }
++            }
++
++            progressed |= progressThisPass;
++            if (!progressThisPass) {
++                break;
++            }
++        }
++
++        if (progressed) {
++            LOGGER.info("Completed pending task drain for level {}.", this.toUnload.dimension());
++        }
++
++        if (!sawTasks) {
++            return;
++        }
++
++        // Whatever is still queued cannot be executed any more once the level scheduler and the chunk
++        // system are gone - report it rather than dropping it silently.
++        regions.clear();
++        this.toUnload.regioniser.computeForAllRegions(regions::add);
++
++        boolean remaining = this.toUnload.taskQueueRegionData.hasGlobalChunkTasks();
++        for (final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region : regions) {
++            remaining |= region.getData().getTaskQueueData().hasTasks();
++        }
++
++        if (remaining) {
++            LOGGER.warn("Level {} still has pending tasks queued after unloading; they cannot be executed anymore.", this.toUnload.dimension());
++        }
++    }
++
++    private void migrateAllPlayersOnThisRegion(final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region) {
++        ChunkPos center = null;
++        try {
++            this.shuttingDown = region;
++            center = region.getCenterChunk();
++
++            final RegionizedWorldData worldData = region.regioniser.world.worldRegionData.get();
++
++            for (final ServerPlayer player : worldData.getLocalPlayers()) {
++                try {
++                    final TeleportRecord lastTeleportPos = player.lastTeleportRecord;
++
++                    ServerLevel toMigrateLevel = MinecraftServer.getServer().overworld();
++
++                    if (lastTeleportPos != null) {
++                        final ServerLevel lastLevel = lastTeleportPos.lastLevel().get();
++
++                        if (lastLevel != null && lastLevel != this.toUnload) {
++                            toMigrateLevel = lastLevel;
++                        }
++                    }
++
++                    Vec3 destinationPosition = lastTeleportPos == null ? Vec3.ZERO : lastTeleportPos.lastPos();
++
++                    // we can acquire read lock multiple times so we don't care about these re-entering problems
++                    final boolean teleported = player.teleportAsync(
++                            toMigrateLevel,
++                            destinationPosition,
++                            lastTeleportPos == null ? 0.0F : lastTeleportPos.yaw(),
++                            lastTeleportPos == null ? 0.0F : lastTeleportPos.pitch(),
++                            player.getDeltaMovement(),
++                            PlayerTeleportEvent.TeleportCause.UNKNOWN,
++                            Entity.TELEPORT_FLAG_TELEPORT_PASSENGERS | Entity.TELEPORT_FLAG_LOAD_CHUNK,
++                            null
++                    );
++
++                    if (!teleported) {
++                        LOGGER.error("Failed to migrate player {}! Force kicking.", player.getScoreboardName());
++
++                        // don't care that the player is not removed from the world
++                        // as the players would be collected with their unloaded level by GC after disconnection
++                        // and the logic of mc will help us correct it to an unloaded level
++                        player.connection.connection.disconnect(new DisconnectionDetails(Component.literal("Level is being unloaded")));
++                    }
++                } catch (final Throwable thr) {
++                    LOGGER.error("Failed to migrate out player: " + player, thr);
++                }
++            }
++        } catch (final Throwable thr) {
++            // resolve the name eagerly: the world may already be partially unloaded, and asking
++            // for it again while handling a failure could throw a second exception
++            String worldName = "unknown";
++            try {
++                worldName = region.regioniser.world.getWorld().getName();
++            } catch (final Throwable nested) {
++                LOGGER.warn("Failed to resolve world name for region around chunk " + center, nested);
++            }
++            LOGGER.error("Failed to migrate player out for region around chunk " + center + " in world '" + worldName + "'", thr);
++        } finally {
++            this.shuttingDown = null;
++        }
++    }
++
++    private void closeOtherMiscResources() {
++        this.toUnload.noSave = false;
++        this.toUnload.getChunkSource().getDataStorage().close();
++
++        io.papermc.paper.FeatureHooks.closeEntityManager(this.toUnload, this.doSaving);
++
++        MinecraftServer.getServer().saveGlobalData(true);
++    }
++
++    private void handleOnHalted() {
++        this.toUnload.moonrise$getChunkTaskScheduler().halt(false, 0L);
++        this.haltChunkSystem(this.toUnload);
++
++        LOGGER.info("Halted chunk systems");
++
++        final List<ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData>> regions = new ArrayList<>();
++
++        this.toUnload.regioniser.computeForAllRegions(regions::add); // COW
++
++        LOGGER.info("Finishing pending teleports...");
++        for (var region : regions) {
++            this.finishTeleportations(region, this.toUnload);
++        }
++        LOGGER.info("Finished pending teleports");
++
++        LOGGER.info("Saving world data for world '" + WorldUtil.getWorldName(this.toUnload) + "'");
++
++        LOGGER.info("Closing player inventories...");
++        for (var region : regions) {
++            this.closePlayerInventories(region);
++        }
++        LOGGER.info("Closed player inventories");
++
++        LOGGER.info("Migrating out players");
++        for (var region : regions) {
++            this.migrateAllPlayersOnThisRegion(region);
++        }
++        LOGGER.info("Migrated out players");
++
++        if (this.doSaving) {
++            LOGGER.info("Saving chunks...");
++            for (int i = 0, len = regions.size(); i < len; ++i) {
++                this.saveRegionChunks(regions.get(i), (i + 1) == len);
++            }
++            LOGGER.info("Saved chunks");
++        } else {
++            LOGGER.info("Do saving is not required for level {}. Skipping saving chunks.", this.toUnload.dimension());
++        }
++
++        LOGGER.info("Saving level data...");
++        this.saveLevelData(this.toUnload);
++        LOGGER.info("Saved level data");
++
++        try {
++            // Saving chunks may have queued one last round of work; give it a chance to run while
++            // the level resources are still open and before the level leaves the tick loop.
++            this.completePendingTasks();
++        } catch (final Throwable ex) {
++            LOGGER.error("Exception caught while completing pending tasks of level {}", this.toUnload.dimension(), ex);
++        }
++
++        LOGGER.info("Closing other misc resources...");
++        this.closeOtherMiscResources();
++        LOGGER.info("Closed other misc resources");
++    }
++}

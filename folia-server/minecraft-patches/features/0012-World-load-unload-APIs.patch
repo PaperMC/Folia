@@ -1,0 +1,521 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xucy10 <xucy0609@gmail.com>
+Date: Thu, 18 Dec 2026 00:00:00 +0800
+Subject: [PATCH] World load/unload APIs
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Splits the region scheduler per level and adds the bookkeeping needed to load
+and unload a world while the server is running: per-level unloader threads,
+reference counting so teleports/spawns cannot race an unload, and removal
+from the global tick loop.
+
+diff --git a/io/papermc/paper/threadedregions/RegionShutdownThread.java b/io/papermc/paper/threadedregions/RegionShutdownThread.java
+index f2208bcd5ccf3bd5a428e8ea3bf3ff26b3c9483b..fdae732fbe50d121d0ac2f47dffcea9d01bae84d 100644
+--- a/io/papermc/paper/threadedregions/RegionShutdownThread.java
++++ b/io/papermc/paper/threadedregions/RegionShutdownThread.java
+@@ -14,11 +14,11 @@ import java.util.ArrayList;
+ import java.util.List;
+ import java.util.concurrent.TimeUnit;
+ 
+-public final class RegionShutdownThread extends ca.spottedleaf.moonrise.common.util.TickThread {
++public class RegionShutdownThread extends ca.spottedleaf.moonrise.common.util.TickThread { // Folia - Level schedulers - Make public
+ 
+-    private static final Logger LOGGER = LogUtils.getClassLogger();
++    public static final Logger LOGGER = LogUtils.getClassLogger(); // Folia - Level schedulers - Make public
+ 
+-    ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> shuttingDown;
++    public ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> shuttingDown; // Folia - Level schedulers - Make public
+ 
+     public RegionShutdownThread(final String name) {
+         super(name);
+@@ -52,7 +52,7 @@ public final class RegionShutdownThread extends ca.spottedleaf.moonrise.common.u
+     // the data required to do that is regionised, and we can only access it when we OWN the region, and we do not.
+     // Thus, the only operation that the shutdown thread will perform
+ 
+-    private void saveLevelData(final ServerLevel world) {
++    public void saveLevelData(final ServerLevel world) { // Folia - Level hot unload apis - Make public
+         try {
+             world.saveLevelData(true);
+         } catch (final Throwable thr) {
+@@ -60,7 +60,7 @@ public final class RegionShutdownThread extends ca.spottedleaf.moonrise.common.u
+         }
+     }
+ 
+-    private void finishTeleportations(final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region,
++    public void finishTeleportations(final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region, // Folia - Level hot unload apis - Make public
+                                       final ServerLevel world) {
+         try {
+             this.shuttingDown = region;
+@@ -94,7 +94,7 @@ public final class RegionShutdownThread extends ca.spottedleaf.moonrise.common.u
+         }
+     }
+ 
+-    private void saveRegionChunks(final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region,
++    public void saveRegionChunks(final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region, // Folia - Level hot unload apis - Make public
+                                   final boolean last) {
+         ChunkPos center = null;
+         try {
+@@ -109,7 +109,7 @@ public final class RegionShutdownThread extends ca.spottedleaf.moonrise.common.u
+         }
+     }
+ 
+-    private void haltChunkSystem(final ServerLevel world) {
++    public void haltChunkSystem(final ServerLevel world) { // Folia - Level hot unload apis - Make public
+         try {
+             world.moonrise$getChunkTaskScheduler().chunkHolderManager.close(false, true, true, false, false);
+         } catch (final Throwable thr) {
+@@ -117,7 +117,7 @@ public final class RegionShutdownThread extends ca.spottedleaf.moonrise.common.u
+         }
+     }
+ 
+-    private void closePlayerInventories(final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region) {
++    public void closePlayerInventories(final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region) { // Folia - Level hot unload apis - Make public
+         ChunkPos center = null;
+         try {
+             this.shuttingDown = region;
+@@ -150,7 +150,7 @@ public final class RegionShutdownThread extends ca.spottedleaf.moonrise.common.u
+     }
+ 
+     @Override
+-    public final void run() {
++    public void run() { // Folia - Level hot unload apis - Make public
+         // await scheduler termination
+         LOGGER.info("Awaiting scheduler termination for 60s...");
+         if (TickRegions.getScheduler().halt(true, TimeUnit.SECONDS.toNanos(60L))) {
+diff --git a/io/papermc/paper/threadedregions/RegionizedServer.java b/io/papermc/paper/threadedregions/RegionizedServer.java
+index d5ff949f4f459c4358b0130cd20f8ed9cf24b42d..c23ddf3a52ca0c91c39ac2d6c899925c6c119f97 100644
+--- a/io/papermc/paper/threadedregions/RegionizedServer.java
++++ b/io/papermc/paper/threadedregions/RegionizedServer.java
+@@ -62,6 +62,12 @@ public final class RegionizedServer {
+         this.worlds.add(world);
+     }
+ 
++    // Folia start - Level hot unload apis
++    public void removeWorld(final ServerLevel world) {
++        this.worlds.remove(world);
++    }
++    // Folia end
++
+     public void init() {
+         // call init event _before_ scheduling anything
+         new RegionizedServerInitEvent().callEvent();
+diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+index 439c5a222fcf51c9dc5bfef9cdb23f419fffc28c..61a57629e84d861581653422981d8c32fb49bb7d 100644
+--- a/io/papermc/paper/threadedregions/TickRegionScheduler.java
++++ b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+@@ -49,7 +49,7 @@ public final class TickRegionScheduler {
+     }
+     // Folia end - watchdog
+ 
+-    private final Scheduler scheduler;
++    public final Scheduler scheduler; // Folia - Level schedulers - Make public
+ 
+     public static enum SchedulerType {
+         EDF,
+@@ -220,7 +220,15 @@ public final class TickRegionScheduler {
+      */
+     public void scheduleRegion(final RegionScheduleHandle region) {
+         region.scheduler = this;
++        // this.scheduler.schedule(region); // Folia - Level schedulers
++        // Folia start - Level schedulers
++        if(region.region != null) {
++            region.region.world.levelScheduler.schedule(region);
++            return;
++        }
++
+         this.scheduler.schedule(region);
++        // Folia end
+     }
+ 
+     /**
+@@ -233,13 +241,77 @@ public final class TickRegionScheduler {
+         region.markNonSchedulable();
+     }
+ 
++    // Folia start - Level schedulers
++    private void handleParentSchedulerDead() {
++        for (ServerLevel level : MinecraftServer.getServer().getAllLevels()) {
++            level.levelScheduler.onParentHalted();
++        }
++    }
++
++    public boolean haltAndWaitLevelSchedulerHalt(final boolean sync, final long maxWaitNS) {
++        final long deadline = System.nanoTime() + maxWaitNS;
++
++        boolean hasUnhaltedLevelScheduler = false;
++        for (net.minecraft.server.level.ServerLevel serverLevel : MinecraftServer.getServer().getAllLevels()) {
++            serverLevel.levelScheduler.halt(); // ensure it's halted so that we could skip running any other new tasks
++
++            // block any new reading reference acquiring going into this lock
++            serverLevel.levelUnloadStateLock.blockReadingReferencing();
++
++            // sync not required, directly go next
++            if (!sync) {
++                hasUnhaltedLevelScheduler |= !serverLevel.levelScheduler.isFullyExited();
++                continue;
++            }
++
++            final boolean writeLockHeld = serverLevel.levelUnloadStateLock.acquireWrite(deadline);
++            // we got the write lock, abort the others unloading logics
++            if (writeLockHeld) {
++                serverLevel.levelUnloadStateLock.acquireUnreachable();
++
++                // since there is no unloading tasks, so the callback would be always empty, just directly go next,
++                // and we'll handle the final saving in global shutdown logics
++                continue;
++            }
++
++            // cannot get write lock, might be marked as unreachable
++            final boolean isUnreachable = serverLevel.levelUnloadStateLock.isUnreachable();
++            // already fully terminated (we mark it as unreachable after all separate unload saving logics), check the scheduler state
++            if (isUnreachable) {
++                continue;
++            }
++
++            // try linearly block wait for halt
++            long failures = 0L;
++            while (!serverLevel.levelScheduler.isFullyExited()) {
++                // check deadline
++                if (deadline - System.nanoTime() <= 0) {
++                    return false;
++                }
++
++                failures = ca.spottedleaf.concurrentutil.util.ConcurrentUtil.linearLongBackoffDeadline(failures, 100, 1000L, deadline);
++            }
++        }
++
++        return !hasUnhaltedLevelScheduler;
++    }
++    // Folia end - Level schedulers
++
+     public boolean halt(final boolean sync, final long maxWaitNS) {
+-        this.scheduler.halt();
++        final boolean allLevelSchedulersExited = this.haltAndWaitLevelSchedulerHalt(sync, maxWaitNS); // Folia - Level schedulers
++        if (allLevelSchedulersExited) this.scheduler.halt(); // Folia - Level schedulers
+         if (!sync) {
+             return this.scheduler.getAliveThreads().length == 0;
+         }
+ 
+-        return this.scheduler.join(maxWaitNS == 0L ? 0L : Math.max(1L, TimeUnit.NANOSECONDS.toMillis(maxWaitNS)));
++        // return this.scheduler.join(maxWaitNS == 0L ? 0L : Math.max(1L, TimeUnit.NANOSECONDS.toMillis(maxWaitNS))); // Folia - Level schedulers
++        // Folia start - Level schedulers
++        final boolean waitResult = allLevelSchedulersExited && this.scheduler.join(maxWaitNS == 0L ? 0L : Math.max(1L, TimeUnit.NANOSECONDS.toMillis(maxWaitNS)));
++
++        this.handleParentSchedulerDead();
++
++        return waitResult;
++        // Folia - end
+     }
+ 
+     void dumpAliveThreadTraces(final String reason) {
+@@ -251,7 +323,15 @@ public final class TickRegionScheduler {
+     }
+ 
+     public void setHasTasks(final RegionScheduleHandle region) {
++        //this.scheduler.notifyTasks(region); // Folia - Level schedulers
++        // Folia start - Level schedulers
++        if (region.region != null) {
++            region.region.world.levelScheduler.notifyTasks(region);
++            return;
++        }
++
+         this.scheduler.notifyTasks(region);
++        // Folia end
+     }
+ 
+     private void uncaughtException(final Thread thread, final Throwable thr) {
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index 4e8aa5750ec619d7363d6631d54c0485b19698dd..fc1551291d9a5072df98e93d26e6b183ba035c64 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -237,7 +237,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+     private String localIp;
+     private int port = -1;
+     private final LayeredRegistryAccess<RegistryLayer> registries;
+-    private Map<ResourceKey<Level>, ServerLevel> levels = Maps.newLinkedHashMap();
++    private volatile Map<ResourceKey<Level>, ServerLevel> levels = Maps.newLinkedHashMap(); // Folia - World hot load/unload apis
+     private PlayerList playerList;
+     private volatile boolean running = true;
+     private volatile boolean isRestarting = false; // Paper - flag to signify we're attempting to restart
+@@ -2058,14 +2058,14 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+     }
+ 
+     // CraftBukkit start
+-    public void addLevel(ServerLevel level) {
++    public synchronized void addLevel(ServerLevel level) { // Folia - World hot load/unload apis
+         Map<ResourceKey<Level>, ServerLevel> oldLevels = this.levels;
+         Map<ResourceKey<Level>, ServerLevel> newLevels = Maps.newLinkedHashMap(oldLevels);
+         newLevels.put(level.dimension(), level);
+         this.levels = Collections.unmodifiableMap(newLevels);
+     }
+ 
+-    public void removeLevel(ServerLevel level) {
++    public synchronized void removeLevel(ServerLevel level) { // Folia - World hot load/unload apis
+         Map<ResourceKey<Level>, ServerLevel> oldLevels = this.levels;
+         Map<ResourceKey<Level>, ServerLevel> newLevels = Maps.newLinkedHashMap(oldLevels);
+         newLevels.remove(level.dimension());
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 25b36f038a4028de6d1a1a5bb09a6e4d4b154f2e..87de10a49bb7fb939ada90f54c8a06f506cd2644 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -220,6 +220,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+     private final StructureCheck structureCheck;
+     public final boolean tickTime; // Folia - region threading
+     private final LevelDebugSynchronizers debugSynchronizers = new LevelDebugSynchronizers(this);
++    // Folia start - Level schedulers
++    private static final java.util.concurrent.atomic.AtomicInteger UNLOADER_ID_GEN = new java.util.concurrent.atomic.AtomicInteger(0);
++    public final io.papermc.paper.threadedregions.worlds.LevelAwareRegionScheduler levelScheduler = new io.papermc.paper.threadedregions.worlds.LevelAwareRegionScheduler(io.papermc.paper.threadedregions.TickRegions.getScheduler().scheduler);
++    public final io.papermc.paper.threadedregions.worlds.SimpleReferenceRWLock levelUnloadStateLock = new io.papermc.paper.threadedregions.worlds.SimpleReferenceRWLock();
++    public final io.papermc.paper.threadedregions.worlds.LevelSubRegionShutdownThread levelUnloader = new io.papermc.paper.threadedregions.worlds.LevelSubRegionShutdownThread("Level Unload Thread - " + UNLOADER_ID_GEN.getAndIncrement(), this);
++    // Folia end
+ 
+     // CraftBukkit start
+     private final ResourceKey<LevelStem> typeKey;
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index 395d0fe4a535088bcaf45824fee78bdb120acb2f..b356a6dc6c1c683e659be85e0d269cd237d3ffb6 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -1720,7 +1720,30 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+ 
+         ServerLevel origin = this.level();
+         ServerPlayer.RespawnConfig respawnConfig = this.getRespawnConfig();
+-        ServerLevel respawnWorld = this.server.getLevel(ServerPlayer.RespawnConfig.getDimensionOrDefault(respawnConfig));
++        ServerLevel respawnWorldLookup = this.server.getLevel(ServerPlayer.RespawnConfig.getDimensionOrDefault(respawnConfig)); // Folia - Level hot unload apis
++        // Folia start - Level hot unload apis
++        var toLockRelease = (ServerLevel)null;
++        if (respawnWorldLookup != null) {
++            if (respawnWorldLookup.levelUnloadStateLock.acquireRead()) {
++                toLockRelease = respawnWorldLookup;
++            } else {
++                respawnWorldLookup = null;
++            }
++        }
++
++        final ServerLevel respawnWorld = respawnWorldLookup;
++        final ServerLevel finalToLockRelease = toLockRelease;
++
++        var finalRespawnCompleteCallback = (java.util.function.Consumer<ServerPlayer>) player -> {
++            if (finalToLockRelease != null) {
++                finalToLockRelease.levelUnloadStateLock.releaseRead();
++            }
++
++            if (respawnComplete != null) {
++                respawnComplete.accept(player);
++            }
++        };
++        // Folia end
+ 
+         // modified based off PlayerList#respawn
+ 
+@@ -1771,8 +1794,8 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+                     // now the respawn logic is complete
+ 
+                     // last, call the function callback
+-                    if (respawnComplete != null) {
+-                        respawnComplete.accept(ServerPlayer.this);
++                    if (finalRespawnCompleteCallback != null) { // Folia - Level hot unload apis
++                        finalRespawnCompleteCallback.accept(ServerPlayer.this); // Folia - Level hot unload apis
+                     }
+                 }
+             );
+diff --git a/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java b/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
+index 6cb683ebf78fd897e9abd7ccae3341f907348303..715536d384b4b313ae7c5c36cd996d1d323adfcb 100644
+--- a/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
+@@ -210,8 +210,23 @@ public class ServerConfigurationPacketListenerImpl extends ServerCommonPacketLis
+ 
+             this.switchToMain = serverPlayer;
+             // now the connection responsibility is transferred to the region
+-            final net.minecraft.server.level.ServerLevel world = this.prepareSpawnTask.getSpawnWorld();
++            net.minecraft.server.level.ServerLevel worldLookup = this.prepareSpawnTask.getSpawnWorld(); // Folia - Level hot unload apis - world -> worldLookup, make mutable
+             final net.minecraft.world.level.ChunkPos chunkPos = net.minecraft.world.level.ChunkPos.containing(net.minecraft.core.BlockPos.containing(this.prepareSpawnTask.getSpawnPosition()));
++            // Folia start - Level hot unload apis
++            if (!worldLookup.levelUnloadStateLock.acquireRead()) {
++                LOGGER.warn("Failed to acquire read reference for level {} for player placement, sending back to overworld!", worldLookup.dimension());
++
++                worldLookup = net.minecraft.server.MinecraftServer.getServer().overworld();
++                if (!worldLookup.levelUnloadStateLock.acquireRead()) {
++                    throw new java.lang.IllegalStateException("Reference read for overworld should be always acquirable!");
++                }
++
++                serverPlayer.setServerLevel(worldLookup);
++            }
++            var world = worldLookup;
++            // note: the following logics would always be successfully executed, otherwise the server go crashed
++            // so do not care the exception handling of the callbacks following
++            // Folia end
+             world.moonrise$getChunkTaskScheduler().scheduleTickingState(
+                     chunkPos.x(), chunkPos.z(), net.minecraft.server.level.FullChunkStatus.ENTITY_TICKING, true,
+                     ca.spottedleaf.concurrentutil.util.Priority.HIGHER,
+@@ -223,9 +238,15 @@ public class ServerConfigurationPacketListenerImpl extends ServerCommonPacketLis
+                         );
+                         io.papermc.paper.threadedregions.RegionizedServer.getInstance().taskQueue.queueTickTaskQueue(
+                                 world, chunkPos.x(), chunkPos.z(), () -> {
++                                    try { // Folia - Level hot unload apis
+                                     net.minecraft.server.network.ServerConfigurationPacketListenerImpl.this.prepareSpawnTask.spawnPlayer(
+                                             this.connection, commonListenerCookie, serverPlayer
+                                     );
++                                    // Folia start - Level hot unload apis
++                                    } finally {
++                                        world.levelUnloadStateLock.releaseRead();
++                                    }
++                                    // Folia end
+                                 }
+                         );
+                     }
+diff --git a/net/minecraft/server/network/config/PrepareSpawnTask.java b/net/minecraft/server/network/config/PrepareSpawnTask.java
+index 475751ccb4dfcd1f2022b9883ce5cb7a30841f88..064935bb6eecfdeb8f08575d53e3bf0f8180833c 100644
+--- a/net/minecraft/server/network/config/PrepareSpawnTask.java
++++ b/net/minecraft/server/network/config/PrepareSpawnTask.java
+@@ -105,6 +105,16 @@ public class PrepareSpawnTask implements ConfigurationTask {
+                     spawnLevel = spawnDataLevel;
+                 }
+             }
++            // Folia start - Level hot unload apis
++            if (!spawnLevel.levelUnloadStateLock.acquireRead()) {
++                spawnLevel = spawnDataLevel;
++
++                // the apis don't allow devs to unload overworld, so just simply do a check withoud fail-processing logics on it
++                if (!spawnLevel.levelUnloadStateLock.acquireRead()) {
++                    throw new java.lang.IllegalStateException("Default level should be acquirable!");
++                }
++            }
++            // Folia end
+             // Folia start - region threading
+             CompletableFuture<Vec3> spawnPosition = new java.util.concurrent.CompletableFuture<>();
+             if (loadedPosition.position().isPresent()) {
+@@ -124,6 +134,10 @@ public class PrepareSpawnTask implements ConfigurationTask {
+             }
+             // Folia end - region threading
+             // Paper end - move logic in Entity to here, to use bukkit supplied world UUID & reset to main world spawn if no valid world is found
++            // Folia start - Level hot unload apis
++            final ServerLevel finalSpawnLevel = spawnLevel;
++            spawnPosition.whenComplete((_, _) -> finalSpawnLevel.levelUnloadStateLock.releaseRead());
++            // Folia end
+             Vec2 spawnAngle = loadedPosition.rotation().orElse(new Vec2(respawnData.yaw(), respawnData.pitch()));
+             this.state = new PrepareSpawnTask.Preparing(spawnLevel, spawnPosition, spawnAngle);
+         }
+@@ -275,9 +289,20 @@ public class PrepareSpawnTask implements ConfigurationTask {
+                         this.spawnPosition = CompletableFuture.completedFuture(spawnPosition);
+                         this.spawnAngle = new Vec2(location.getYaw(), location.getPitch());
+                     }
++                    // Folia start - Level hot unload apis
++                    if (!this.spawnLevel.levelUnloadStateLock.acquireRead()) {
++                        LOGGER.warn("Could not fetch read reference lock for level {}! Falling back to overworld!", this.spawnLevel);
++
++                        this.spawnLevel = net.minecraft.server.MinecraftServer.getServer().overworld();
++                        if (!this.spawnLevel.levelUnloadStateLock.acquireRead()) {
++                            throw new java.lang.IllegalStateException();
++                        }
++                    }
++                    // Folia end
+                     // Paper end - PlayerSpawnLocationEvent
+                     ChunkPos spawnChunk = ChunkPos.containing(BlockPos.containing(spawnPosition));
+                     this.chunkLoadFuture = ((ca.spottedleaf.moonrise.patches.chunk_system.MoonriseChunkLoadCounter)this.chunkLoadCounter).trackLoadWithRadius(this.spawnLevel, spawnChunk, 3, net.minecraft.world.level.chunk.status.ChunkStatus.FULL, ca.spottedleaf.concurrentutil.util.Priority.HIGH, () -> { Preparing.this.spawnLevel.getChunkSource().addTicketWithRadius(TicketType.PLAYER_SPAWN, spawnChunk, 3); }); // Paper - rewrite chunk system
++                    this.chunkLoadFuture.whenComplete((_,_) -> this.spawnLevel.levelUnloadStateLock.releaseRead()); // Folia - Level hot unload apis
+                     PrepareSpawnTask.this.loadListener.start(LevelLoadListener.Stage.LOAD_PLAYER_CHUNKS, this.chunkLoadCounter.totalChunks());
+                     PrepareSpawnTask.this.loadListener.updateFocus(this.spawnLevel.dimension(), spawnChunk);
+                 }
+@@ -295,7 +320,7 @@ public class PrepareSpawnTask implements ConfigurationTask {
+     }
+ 
+     private final class Ready implements PrepareSpawnTask.State {
+-        private final ServerLevel spawnLevel;
++        private ServerLevel spawnLevel; // Folia - Level hot unloaad apis - Make public
+         private final Vec3 spawnPosition;
+         private final Vec2 spawnAngle;
+ 
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 0d86a54ffb15f41d42f3a453e1e82f5220963834..6f723a69a6ff3038e707b6e2efffd026dc312638 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -392,6 +392,9 @@ public abstract class Entity
+     public void inactiveTick() {
+     }
+     // Paper end - EAR 2
++    // Folia start - Level hot unload apis
++    public io.papermc.paper.threadedregions.entity.TeleportRecord lastTeleportRecord;
++    // Folia end
+     // CraftBukkit end
+ 
+     // Paper start
+@@ -4463,6 +4466,17 @@ public abstract class Entity
+             }
+         }
+ 
++        // Folia start - Level hot unload apis
++        if (!destination.levelUnloadStateLock.acquireRead()) {
++            return false;
++        }
++        final java.util.function.Consumer<Entity> finalTeleportComplete = entity -> {
++            destination.levelUnloadStateLock.releaseRead();
++
++            if (teleportComplete != null) teleportComplete.accept(entity);
++        };
++        // Folia end
++
+         // TODO any events that can modify go HERE
+ 
+         // check for same region
+@@ -4481,6 +4495,14 @@ public abstract class Entity
+             }
+ 
+             for (EntityTreeNode entity : passengerTree.getFullTree()) {
++                // Folia start - Level hot unload apis
++                entity.root.lastTeleportRecord = io.papermc.paper.threadedregions.entity.TeleportRecord.create(
++                        (ServerLevel) entity.root.level,
++                        entity.root.position,
++                        entity.root.yRot,
++                        entity.root.xRot
++                );
++                // Folia end
+                 entity.root.teleportSyncSameRegion(pos, yaw, pitch, velocity);
+             }
+ 
+@@ -4496,8 +4518,8 @@ public abstract class Entity
+                 // performs add/remove from world logic which will also perform add/remove tracker logic
+             }
+ 
+-            if (teleportComplete != null) {
+-                teleportComplete.accept(this);
++            if (finalTeleportComplete != null) { // Folia - Level hot unload apis
++                finalTeleportComplete.accept(this); // Folia - Level hot unload apis
+             }
+             return true;
+         }
+@@ -4514,7 +4536,7 @@ public abstract class Entity
+             node.root = node.root.transformForAsyncTeleport(destination, pos, yaw, pitch, velocity);
+         }
+ 
+-        passengerTree.root.placeInAsync(originWorld, destination, teleportFlags, passengerTree, teleportComplete);
++        passengerTree.root.placeInAsync(originWorld, destination, teleportFlags, passengerTree, finalTeleportComplete); // Folia - Level hot unload apis
+ 
+         return true;
+     }
+@@ -4789,6 +4811,13 @@ public abstract class Entity
+             ca.spottedleaf.moonrise.common.util.CoordinateUtils.getChunkX(initialPosition),
+             ca.spottedleaf.moonrise.common.util.CoordinateUtils.getChunkZ(initialPosition)
+         );
++        // Folia start - Level hot load/unload apis
++        // let's acquire read reference first
++        if (!destination.levelUnloadStateLock.acquireRead()) {
++            // failed, destination is under unloading process
++            return false;
++        }
++        // Folia end
+ 
+         // first, remove entity/passengers from world
+         EntityTreeNode passengerTree = this.detachPassengers();
+@@ -4846,6 +4875,10 @@ public abstract class Entity
+                     if (info.postTeleportTransition() != null) {
+                         info.postTeleportTransition().onTransition(teleported);
+                     }
++                    // Folia start - Level hot load/unload apis
++                    // all done, release the read reference
++                    destination.levelUnloadStateLock.releaseRead();
++                    // Folia end
+ 
+                     if (teleportComplete != null) {
+                         teleportComplete.accept(teleported);
