@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/io/papermc/paper/threadedregions/worlds/LevelSubRegionShutdownThread.java
-@@ -1,0 +_,267 @@
+@@ -1,0 +_,376 @@
 +package io.papermc.paper.threadedregions.worlds;
 +
 +import ca.spottedleaf.concurrentutil.completable.CallbackCompletable;
@@ -35,6 +35,12 @@
 +    private Duration schedulerHaltTimeout = Duration.ZERO;
 +    private boolean doSaving = true;
 +    private boolean started = false;
++
++    /**
++     * Bound for the pending task drain: queued tasks are allowed to reschedule themselves, so the
++     * drain gives up after this many sweeps and reports whatever is left instead of never finishing.
++     */
++    private static final int MAX_PENDING_TASK_DRAIN_PASSES = 64;
 +
 +    public LevelSubRegionShutdownThread(String name, ServerLevel toUnload) {
 +        super(name);
@@ -110,6 +116,14 @@
 +        LOGGER.info("Halted sub scheduler of level {}.", this.toUnload.dimension());
 +
 +        try {
++            // Everything queued through Folia's task queues must run before the chunk system and the
++            // level itself go away, otherwise it is dropped without ever executing.
++            this.completePendingTasks();
++        } catch (final Throwable ex) {
++            LOGGER.error("Exception caught while completing pending tasks of level {}", this.toUnload.dimension(), ex);
++        }
++
++        try {
 +            this.handleOnHalted();
 +        } catch (Throwable ex) {
 +            LOGGER.error("Exception caught while processing unload logics!", ex);
@@ -145,6 +159,93 @@
 +    private void finalizeLock() {
 +        LOGGER.info("Leaving finalization safe point area of level {}", this.toUnload.dimension());
 +        this.toUnload.levelUnloadStateLock.acquireUnreachable();
++    }
++
++    /**
++     * Runs the tasks still queued for this level.
++     *
++     * <p>Folia replaces the main thread executor with chunk-system-backed scheduling: work submitted
++     * through {@code RegionizedServer#getTaskQueue()} lands either in the world-global queue
++     * ({@code scheduleChunkTaskEventually}) or in the owning region's tick/chunk task queue. Once the
++     * level scheduler is halted no region drains those queues any more, so without this pass the queued
++     * work - including chunk status callbacks registered by {@code scheduleChunkLoad} - would be lost.
++     *</p>
++     *
++     * <p>The drain runs on this shutdown thread with the region context set, mirroring what
++     * {@link RegionShutdownThread} does while finishing teleports or saving chunks, so the per-region
++     * tick-thread checks behave as they do during a normal region shutdown.</p>
++     */
++    private void completePendingTasks() {
++        boolean sawTasks = false;
++        boolean progressed = false;
++
++        final List<ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData>> regions =
++            new ArrayList<>();
++
++        for (int pass = 0; pass < MAX_PENDING_TASK_DRAIN_PASSES; ++pass) {
++            regions.clear();
++            this.toUnload.regioniser.computeForAllRegions(regions::add); // COW
++
++            boolean progressThisPass = false;
++
++            try {
++                while (this.toUnload.taskQueueRegionData.executeGlobalChunkTask()) {
++                    progressThisPass = true;
++                    sawTasks = true;
++                }
++            } catch (final Throwable thr) {
++                sawTasks = true;
++                LOGGER.error("Failed to complete a global chunk task of level {}", this.toUnload.dimension(), thr);
++            }
++
++            for (final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region : regions) {
++                final RegionizedTaskQueue.RegionTaskQueueData taskQueue = region.getData().getTaskQueueData();
++                if (!taskQueue.hasTasks()) {
++                    continue;
++                }
++
++                sawTasks = true;
++                this.shuttingDown = region;
++                try {
++                    taskQueue.drainTasks();
++                    progressThisPass = true;
++                } catch (final Throwable thr) {
++                    LOGGER.error(
++                        "Failed to complete pending tasks of region around chunk {} in level {}",
++                        region.getCenterChunk(), this.toUnload.dimension(), thr
++                    );
++                } finally {
++                    this.shuttingDown = null;
++                }
++            }
++
++            progressed |= progressThisPass;
++            if (!progressThisPass) {
++                break;
++            }
++        }
++
++        if (progressed) {
++            LOGGER.info("Completed pending task drain for level {}.", this.toUnload.dimension());
++        }
++
++        if (!sawTasks) {
++            return;
++        }
++
++        // Whatever is still queued cannot be executed any more once the level scheduler and the chunk
++        // system are gone - report it rather than dropping it silently.
++        regions.clear();
++        this.toUnload.regioniser.computeForAllRegions(regions::add);
++
++        boolean remaining = this.toUnload.taskQueueRegionData.hasGlobalChunkTasks();
++        for (final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region : regions) {
++            remaining |= region.getData().getTaskQueueData().hasTasks();
++        }
++
++        if (remaining) {
++            LOGGER.warn("Level {} still has pending tasks queued after unloading; they cannot be executed anymore.", this.toUnload.dimension());
++        }
 +    }
 +
 +    private void migrateAllPlayersOnThisRegion(final ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region) {
@@ -262,6 +363,14 @@
 +        LOGGER.info("Saving level data...");
 +        this.saveLevelData(this.toUnload);
 +        LOGGER.info("Saved level data");
++
++        try {
++            // Saving chunks may have queued one last round of work; give it a chance to run while
++            // the level resources are still open and before the level leaves the tick loop.
++            this.completePendingTasks();
++        } catch (final Throwable ex) {
++            LOGGER.error("Exception caught while completing pending tasks of level {}", this.toUnload.dimension(), ex);
++        }
 +
 +        LOGGER.info("Closing other misc resources...");
 +        this.closeOtherMiscResources();
