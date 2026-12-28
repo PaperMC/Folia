@@ -12,6 +12,10 @@ plugins {
     id("io.papermc.papercut.settings") version "0.0.1-SNAPSHOT"
 }
 
+if (!file("folia-server/build.gradle.kts").exists()) {
+    error("The sources aren't set up yet. Run `./papercutw apply` first")
+}
+
 rootProject.name = "folia"
 
 include("folia-api")
