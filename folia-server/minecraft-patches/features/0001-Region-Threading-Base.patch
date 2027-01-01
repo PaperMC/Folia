@@ -14641,7 +14641,7 @@ index bb5f66c62c9541bb76a9faad9e9ee91c1466fc6a..66d7bb9418832638c220a08d06c01ef0
              return blockToFallLocation(blockState);
          } else {
 diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
-index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6bba35d324 100644
+index bea975af0b8be42883bac92d0366cf93ebadc0fc..b9d66b0ec963c9b51ea3314c0b2cb951afa77135 100644
 --- a/net/minecraft/world/entity/Entity.java
 +++ b/net/minecraft/world/entity/Entity.java
 @@ -174,7 +174,7 @@ public abstract class Entity
@@ -14842,7 +14842,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
          if (!this.level().paperConfig().scoreboards.allowNonPlayerEntitiesOnScoreboards && !(this instanceof Player)) { return null; } // Paper - Perf: Disable Scoreboards for non players by default
          return this.level().getScoreboard().getPlayersTeam(this.getScoreboardName());
      }
-@@ -4201,7 +4235,792 @@ public abstract class Entity
+@@ -4201,7 +4235,818 @@ public abstract class Entity
          this.portalProcess = oldEntity.portalProcess;
      }
  
@@ -15565,11 +15565,37 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
 +            node.root.prePortalLogic(originWorld, destination, type);
 +        }
 +
-+        for (EntityTreeNode node : fullPassengerTree) {
-+            // we will update pos/rot/speed later
-+            node.root = node.root.transformForAsyncTeleport(destination, null, null, null, null);
-+            // set portal cooldown
-+            node.root.setPortalCooldown();
++        try {
++            for (EntityTreeNode node : fullPassengerTree) {
++                // we will update pos/rot/speed later
++                node.root = node.root.transformForAsyncTeleport(destination, null, null, null, null);
++                // set portal cooldown
++                node.root.setPortalCooldown();
++            }
++        } catch (final Throwable throwable) {
++            LOGGER.error(
++                "Failed to transform passenger tree during async portal from {} to {}, rolling back players",
++                originWorld.getWorld().getName(), destination.getWorld().getName(), throwable
++            );
++            for (EntityTreeNode node : fullPassengerTree) {
++                if (node.root instanceof net.minecraft.server.level.ServerPlayer serverPlayer
++                    && (serverPlayer.level() != originWorld || serverPlayer.isRemoved())) {
++                    serverPlayer.setServerLevel(originWorld);
++                    serverPlayer.transform(initialPosition, null, null, null);
++                    serverPlayer.unsetRemoved();
++                    originWorld.addDuringTeleport(serverPlayer);
++                    originWorld.getCurrentWorldData().addConnection(serverPlayer);
++                    serverPlayer.connection.internalTeleport(
++                        new net.minecraft.world.entity.PositionMoveRotation(
++                            serverPlayer.position(), serverPlayer.getDeltaMovement(), serverPlayer.getYRot(), serverPlayer.getXRot()
++                        ),
++                        java.util.Collections.emptySet()
++                    );
++                    serverPlayer.connection.resetPosition();
++                    serverPlayer.postChangeDimension();
++                }
++            }
++            return false;
 +        }
 +
 +        // ensure the region is always ticking in case of a shutdown
@@ -15635,7 +15661,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
          // Paper start - Fix item duplication and teleport issues
          if ((!this.isAlive() || !this.valid) && (transition.newLevel() != this.level)) {
              LOGGER.warn("Illegal Entity Teleport {} to {}:{}", this, transition.newLevel(), transition.position(), new Throwable());
-@@ -4420,6 +5239,12 @@ public abstract class Entity
+@@ -4420,6 +5265,12 @@ public abstract class Entity
          }
      }
  
@@ -15648,7 +15674,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
      protected void removeAfterChangingDimensions() {
          this.setRemoved(Entity.RemovalReason.CHANGED_DIMENSION, null); // CraftBukkit - add Bukkit remove cause
          if (this instanceof Leashable leashable && leashable.isLeashed()) { // Paper - only call if it is leashed
-@@ -4764,6 +5589,12 @@ public abstract class Entity
+@@ -4764,6 +5615,12 @@ public abstract class Entity
      }
  
      public void startSeenByPlayer(final ServerPlayer player) {
@@ -15661,7 +15687,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
      }
  
      public void stopSeenByPlayer(final ServerPlayer player) {
-@@ -4773,6 +5604,12 @@ public abstract class Entity
+@@ -4773,6 +5630,12 @@ public abstract class Entity
              new io.papermc.paper.event.player.PlayerUntrackEntityEvent(player.getBukkitEntity(), this.getBukkitEntity()).callEvent();
          }
          // Paper end - entity tracking events
@@ -15674,7 +15700,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
      }
  
      public float rotate(final Rotation rotation) {
-@@ -5182,7 +6019,8 @@ public abstract class Entity
+@@ -5182,7 +6045,8 @@ public abstract class Entity
              return;
          }
          // Paper end - Block invalid positions and bounding box
@@ -15684,7 +15710,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
              synchronized (this.posLock) { // Paper - detailed watchdog information
              this.position = new Vec3(x, y, z);
              } // Paper - detailed watchdog information
-@@ -5215,7 +6053,7 @@ public abstract class Entity
+@@ -5215,7 +6079,7 @@ public abstract class Entity
          }
          // Paper start - Block invalid positions and bounding box; don't allow desync of pos and AABB
          // hanging has its own special logic
@@ -15693,7 +15719,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
              this.setBoundingBox(this.makeBoundingBox());
          }
          // Paper end - Block invalid positions and bounding box
-@@ -5334,6 +6172,12 @@ public abstract class Entity
+@@ -5334,6 +6198,12 @@ public abstract class Entity
          return this.removalReason != null;
      }
  
@@ -15706,7 +15732,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
      public Entity.@Nullable RemovalReason getRemovalReason() {
          return this.removalReason;
      }
-@@ -5348,6 +6192,9 @@ public abstract class Entity
+@@ -5348,6 +6218,9 @@ public abstract class Entity
          // Paper end - rewrite chunk system
          org.bukkit.craftbukkit.event.CraftEventFactory.callEntityRemoveEvent(this, cause); // CraftBukkit
          final boolean alreadyRemoved = this.removalReason != null; // Paper - Folia schedulers
@@ -15716,7 +15742,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
          if (this.removalReason == null) {
              this.removalReason = reason;
              this.removeEventCause = cause; // Paper
-@@ -5376,6 +6223,10 @@ public abstract class Entity
+@@ -5376,6 +6249,10 @@ public abstract class Entity
          // Paper end
      }
  
@@ -15727,7 +15753,7 @@ index bea975af0b8be42883bac92d0366cf93ebadc0fc..f25bfc7bb2295388535380133f87ea6b
      // Paper start - Folia schedulers
      /**
       * Invoked only when the entity is truly removed from the server, never to be added to any world.
-@@ -5387,7 +6238,7 @@ public abstract class Entity
+@@ -5387,7 +6264,7 @@ public abstract class Entity
      // Paper end - Folia schedulers
      // Paper start - optimise Folia entity scheduler
      public final void registerScheduler() {
@@ -17734,7 +17760,7 @@ index cc938f43c4a5e947ed87ca2001cbaca4084bf64c..f3f26db1c7fe6879dedeee470f25a226
                  return player;
              }
 diff --git a/net/minecraft/world/level/Level.java b/net/minecraft/world/level/Level.java
-index ab49bb83b51a3ac210f4c51ec48c11036912149e..281c892ebee88892ffd62167b28a87c94fa2c4db 100644
+index ab49bb83b51a3ac210f4c51ec48c11036912149e..af82931595c24afdef4ad6f093e23ae1b095078f 100644
 --- a/net/minecraft/world/level/Level.java
 +++ b/net/minecraft/world/level/Level.java
 @@ -117,10 +117,10 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
@@ -18081,9 +18107,9 @@ index ab49bb83b51a3ac210f4c51ec48c11036912149e..281c892ebee88892ffd62167b28a87c9
 +
 +    @Override
 +    public long getGameTime() {
-+        // Dumb world gen thread calls this for some reason. So, check for null.
-+        io.papermc.paper.threadedregions.RegionizedWorldData worldData = this.getCurrentWorldData();
-+        return worldData == null ? this.getLevelData().getGameTime() : worldData.getTickData().nonRedstoneGameTime();
++        // Worldgen threads and cross-dimension entity creation during async portal travel can query another world's time.
++        io.papermc.paper.threadedregions.RegionizedWorldData worldData = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegionizedWorldData();
++        return (worldData == null || worldData.world != this) ? this.getLevelData().getGameTime() : worldData.getTickData().nonRedstoneGameTime();
 +    }
 +    // Folia end - region threading
 +
