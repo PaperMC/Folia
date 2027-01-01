@@ -437,10 +437,10 @@ index addb8c21cbdc71293f84ffcf7baf61f7d1af9409..68a9fda32c09c067c0bdb3436be5a338
  
      private static final ThreadLocal<List<ChunkProgressionTask>> CURRENT_TICKET_UPDATE_SCHEDULING = new ThreadLocal<>();
 diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/NewChunkHolder.java b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/NewChunkHolder.java
-index 5a8436e75ff778a050da16e062cd3859213e1e5d..0fa2babf1d726285f7dfa7e5750cc5762fbd0fb4 100644
+index fa4ff101b9cd9414b6095f9b047b7c66d9c0bee7..e45d5db8f7c4a5ca2340b60cdef5e6b20afa09d2 100644
 --- a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/NewChunkHolder.java
 +++ b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/NewChunkHolder.java
-@@ -1652,6 +1652,8 @@ public final class NewChunkHolder {
+@@ -1657,6 +1657,8 @@ public final class NewChunkHolder {
  
      public SaveStat save(final boolean shutdown) {
          TickThread.ensureTickThread(this.world, this.chunkX, this.chunkZ, "Cannot save data off-main");
@@ -449,7 +449,7 @@ index 5a8436e75ff778a050da16e062cd3859213e1e5d..0fa2babf1d726285f7dfa7e5750cc576
  
          ChunkAccess chunk = this.getCurrentChunk();
          PoiChunk poi = this.getPoiChunk();
-@@ -1707,6 +1709,7 @@ public final class NewChunkHolder {
+@@ -1712,6 +1714,7 @@ public final class NewChunkHolder {
                          canSavePOI | executedUnloadTasks[MoonriseRegionFileIO.RegionFileType.POI_DATA.ordinal()]
                  )
                  : null;
@@ -833,10 +833,10 @@ index 0000000000000000000000000000000000000000..b7822d25aef137c4d33d8971cc7defb4
 +    }
 +}
 diff --git a/net/minecraft/network/PacketProcessor.java b/net/minecraft/network/PacketProcessor.java
-index 0c84984fc72ae949c09300306783db23e0ed6cc0..10fa576838c726d026df078eef6c693d14c2cbda 100644
+index 2ca0afce68fb7a41f6af0d4f7fd10a9cdbadce17..db9a4984f09e78db42bf73d6c8610f7decaac066 100644
 --- a/net/minecraft/network/PacketProcessor.java
 +++ b/net/minecraft/network/PacketProcessor.java
-@@ -101,7 +101,10 @@ public class PacketProcessor implements AutoCloseable {
+@@ -105,7 +105,10 @@ public class PacketProcessor implements AutoCloseable {
              try { // Paper - detailed watchdog information
              if (this.listener.shouldHandleMessage(this.packet)) {
                  try {
@@ -846,12 +846,12 @@ index 0c84984fc72ae949c09300306783db23e0ed6cc0..10fa576838c726d026df078eef6c693d
 +                    } finally { profiler.stopTimer(packetTimerId); } // Folia - profiler
                  } catch (Exception e) {
                      if (e instanceof ReportedException re && re.getCause() instanceof OutOfMemoryError) {
-                         throw PacketUtils.makeReportedException(e, this.packet, this.listener);
+                         throw PacketUtils.makeReportedException(e, (Packet<? extends T>)this.packet, this.listener);
 diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
-index 1c3049734bf2fda328dce50858c864068dfe27db..91ca051c0121f8aa42cf9b62ed7705a8ac885de0 100644
+index 6bd57e580c3e1241155d63cddfb8a6b9f8496850..10a026efaed970c76cce2be3c4895733550f1401 100644
 --- a/net/minecraft/server/MinecraftServer.java
 +++ b/net/minecraft/server/MinecraftServer.java
-@@ -1634,6 +1634,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1641,6 +1641,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
      // Folia start - region threading
      public void tickServer(final long startTime, final long scheduledEnd, final long targetBuffer,
                             final io.papermc.paper.threadedregions.TickRegions.TickRegionData region) {
@@ -859,7 +859,7 @@ index 1c3049734bf2fda328dce50858c864068dfe27db..91ca051c0121f8aa42cf9b62ed7705a8
          // Folia end - region threading
          org.spigotmc.WatchdogThread.tick(); // Spigot
          long nano = startTime; // Folia - region threading
-@@ -1671,6 +1672,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1678,6 +1679,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
              }
          }
  
@@ -867,7 +867,7 @@ index 1c3049734bf2fda328dce50858c864068dfe27db..91ca051c0121f8aa42cf9b62ed7705a8
          // Folia start - region threading
          region.world.getCurrentWorldData().updateTickData();
          BooleanSupplier haveTime = () -> {
-@@ -1682,22 +1684,33 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1689,22 +1691,33 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
          new com.destroystokyo.paper.event.server.ServerTickStartEvent((int)region.getCurrentTick()).callEvent(); // Paper - Server Tick Events // Folia - region threading
          // Folia start - region threading
          if (region != null) {
@@ -901,7 +901,7 @@ index 1c3049734bf2fda328dce50858c864068dfe27db..91ca051c0121f8aa42cf9b62ed7705a8
          }
          // Folia end - region threading
          //this.tickCount++; // Folia - region threading
-@@ -1716,6 +1729,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1723,6 +1736,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
          }
          Profiler.get().push("save");
          final boolean fullSave = this.autosavePeriod > 0 && io.papermc.paper.threadedregions.RegionizedServer.getCurrentTick() % this.autosavePeriod == 0; // Folia - region threading
@@ -909,7 +909,7 @@ index 1c3049734bf2fda328dce50858c864068dfe27db..91ca051c0121f8aa42cf9b62ed7705a8
          try {
              this.isSaving = true;
              if (playerSaveInterval > 0) {
-@@ -1733,6 +1747,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1740,6 +1754,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
              this.isSaving = false;
          }
          Profiler.get().pop();
@@ -917,7 +917,7 @@ index 1c3049734bf2fda328dce50858c864068dfe27db..91ca051c0121f8aa42cf9b62ed7705a8
          // Paper end - Incremental chunk and player saving
  
          ProfilerFiller profiler = Profiler.get();
-@@ -1832,6 +1847,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1840,6 +1855,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
  
      protected void tickChildren(final BooleanSupplier haveTime, final io.papermc.paper.threadedregions.TickRegions.TickRegionData region) { // Folia - region threading
          final io.papermc.paper.threadedregions.RegionizedWorldData regionizedWorldData = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegionizedWorldData(); // Folia - regionised ticking
@@ -925,7 +925,7 @@ index 1c3049734bf2fda328dce50858c864068dfe27db..91ca051c0121f8aa42cf9b62ed7705a8
          ProfilerFiller profiler = Profiler.get();
          //this.getPlayerList().getPlayers().forEach(playerx -> playerx.connection.suspendFlushing()); // Folia - region threading
          // Folia start - region threading - implement flush consolidation
-@@ -1898,7 +1914,9 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1906,7 +1922,9 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
              profiler.push("tick");
  
              try {
@@ -935,7 +935,7 @@ index 1c3049734bf2fda328dce50858c864068dfe27db..91ca051c0121f8aa42cf9b62ed7705a8
              } catch (Throwable t) {
                  CrashReport report = CrashReport.forThrowable(t, "Exception ticking world");
                  level.fillReportDetails(report);
-@@ -1912,7 +1930,9 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1920,7 +1938,9 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
          //this.isIteratingOverLevels = false; // Paper - Throw exception on world create while being ticked // Folia - region threading
  
          profiler.popPush("connection");
@@ -946,10 +946,10 @@ index 1c3049734bf2fda328dce50858c864068dfe27db..91ca051c0121f8aa42cf9b62ed7705a8
          //this.playerList.tick(); // Folia - region threading
          profiler.popPush("debugSubscribers");
 diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
-index 104d51bfb91e2d88ae868b685eb7369491dd118a..f5601ee683c9daef74ab34c96b70d990ac6cf534 100644
+index 09a709734846503ee3dce05d811d174307838bf8..af356f9402ac0a94c1c6059a7d126f400db25056 100644
 --- a/net/minecraft/server/level/ChunkMap.java
 +++ b/net/minecraft/server/level/ChunkMap.java
-@@ -399,12 +399,17 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -387,12 +387,17 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
      }
  
      protected void tick(final BooleanSupplier haveTime) {
@@ -967,7 +967,7 @@ index 104d51bfb91e2d88ae868b685eb7369491dd118a..f5601ee683c9daef74ab34c96b70d990
          }
  
          profiler.pop();
-@@ -1094,6 +1099,11 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -1054,6 +1059,11 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
      }
  
      private void newTrackerTick() {
@@ -979,7 +979,7 @@ index 104d51bfb91e2d88ae868b685eb7369491dd118a..f5601ee683c9daef74ab34c96b70d990
          final io.papermc.paper.threadedregions.RegionizedWorldData worldData = this.level.getCurrentWorldData(); // Folia - region threading
          final ca.spottedleaf.moonrise.common.misc.NearbyPlayers nearbyPlayers = this.level.moonrise$getNearbyPlayers(); // Folia - region threading
  
-@@ -1101,7 +1111,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -1061,7 +1071,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
          try {
              final ca.spottedleaf.moonrise.common.list.ReferenceList<net.minecraft.world.entity.Entity> trackerEntities = worldData.trackerEntities; // Folia - region threading
              final Entity[] trackerEntitiesRaw = trackerEntities.getRawDataUnchecked();
@@ -988,20 +988,20 @@ index 104d51bfb91e2d88ae868b685eb7369491dd118a..f5601ee683c9daef74ab34c96b70d990
                  final Entity entity = trackerEntitiesRaw[i];
                  final ChunkMap.TrackedEntity tracker = ((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerEntity)entity).moonrise$getTrackedEntity();
                  if (tracker == null) {
-@@ -1116,6 +1126,8 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -1072,6 +1082,8 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
          } finally {
              worldData.iteratingTrackerEntities = false; // Folia - region threading
          }
 +        profiler.addCounter(ca.spottedleaf.leafprofiler.LProfilerRegistry.TRACKED_ENTITY_COUNTS, (long)totalEntities); // Folia - profiler
 +        } finally { profiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.ENTITY_TRACKER_TICK); } // Folia - profiler
      }
-     // Paper end - optimise entity tracker
  
+     private void newSendEntityChanges() {
 diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
-index d9e1eff4830b3b956f0b914a2ff11c990ee3a5e3..4f52b4d4f1d64599435bb0c252764275e640b83e 100644
+index cba725cc724548c822627aab381379318c2da1eb..9f0df0dd68439b54ee21bfffb1f8da955e48a509 100644
 --- a/net/minecraft/server/level/ServerChunkCache.java
 +++ b/net/minecraft/server/level/ServerChunkCache.java
-@@ -162,6 +162,8 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+@@ -163,6 +163,8 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
      // Paper start - chunk tick iteration optimisations
      private final ca.spottedleaf.moonrise.common.util.SimpleThreadUnsafeRandom shuffleRandom = new ca.spottedleaf.moonrise.common.util.SimpleThreadUnsafeRandom(0L);
      private void iterateTickingChunksFaster() {
@@ -1010,7 +1010,7 @@ index d9e1eff4830b3b956f0b914a2ff11c990ee3a5e3..4f52b4d4f1d64599435bb0c252764275
          final ServerLevel world = this.level;
          final int randomTickSpeed = world.getGameRules().get(GameRules.RANDOM_TICK_SPEED);
  
-@@ -173,7 +175,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+@@ -174,7 +176,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
          // 1. we do not care about new additions
          // 2. _removes_ are impossible at this stage in the tick
          final LevelChunk[] raw = entityTickingChunks.getRawDataUnchecked();
@@ -1019,7 +1019,7 @@ index d9e1eff4830b3b956f0b914a2ff11c990ee3a5e3..4f52b4d4f1d64599435bb0c252764275
  
          java.util.Objects.checkFromToIndex(0, size, raw.length);
          for (int i = 0; i < size; ++i) {
-@@ -185,6 +187,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+@@ -186,6 +188,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
                  continue;
              }
          }
@@ -1027,7 +1027,7 @@ index d9e1eff4830b3b956f0b914a2ff11c990ee3a5e3..4f52b4d4f1d64599435bb0c252764275
      }
      // Paper end - chunk tick iteration optimisations
  
-@@ -498,17 +501,24 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+@@ -499,17 +502,24 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
  
      @Override
      public void tick(final BooleanSupplier haveTime, final boolean tickChunks) {
@@ -1035,7 +1035,7 @@ index d9e1eff4830b3b956f0b914a2ff11c990ee3a5e3..4f52b4d4f1d64599435bb0c252764275
          ProfilerFiller profiler = Profiler.get();
          profiler.push("purge");
 +        foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.CHUNK_HOLDER_MANAGER_TICK); try { // Folia - profiler
-         if (this.level.tickRateManager().runsNormally() || !tickChunks || this.level.spigotConfig.unloadFrozenChunks) { // Spigot
+         if (this.level.tickRateManager().runsNormally() || !tickChunks || this.level.paperConfig().chunks.unloadFrozenChunks) { // Spigot
              this.ticketStorage.purgeStaleTickets(this.chunkMap);
          }
  
@@ -1052,25 +1052,25 @@ index d9e1eff4830b3b956f0b914a2ff11c990ee3a5e3..4f52b4d4f1d64599435bb0c252764275
              this.chunkMap.tick();
          }
  
-@@ -520,6 +530,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+@@ -521,6 +531,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
  
      private void tickChunks() {
          io.papermc.paper.threadedregions.RegionizedWorldData regionizedWorldData = this.level.getCurrentWorldData(); // Folia - region threading
 +        final ca.spottedleaf.leafprofiler.RegionizedProfiler.Handle foliaProfiler = io.papermc.paper.threadedregions.TickRegionScheduler.getProfiler(); // Folia - profiler
-         if (!this.level.isDebug()) {
-             ProfilerFiller profiler = Profiler.get();
-             profiler.push("pollingChunks");
+         ProfilerFiller profiler = Profiler.get();
+         profiler.push("pollingChunks");
+         if (this.level.tickRateManager().runsNormally() && this.level.paperConfig().unsupportedSettings.ticking.chunks) { // Paper - option to disable ticking
 @@ -529,7 +540,9 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
-                 profiler.pop();
-             }
- 
-+            foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.BROADCAST_BLOCK_CHANGES); try { // Folia - profiler
-             this.broadcastChangedChunks(profiler);
-+            } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.BROADCAST_BLOCK_CHANGES); } // Folia - profiler
              profiler.pop();
          }
+ 
++        foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.BROADCAST_BLOCK_CHANGES); try { // Folia - profiler
+         this.broadcastChangedChunks(profiler);
++        } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.BROADCAST_BLOCK_CHANGES); } // Folia - profiler
+         profiler.pop();
      }
-@@ -551,10 +564,12 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+ 
+@@ -550,10 +563,12 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
  
      private void tickChunks(final ProfilerFiller profiler) {
          io.papermc.paper.threadedregions.RegionizedWorldData regionizedWorldData = this.level.getCurrentWorldData(); // Folia - region threading
@@ -1083,7 +1083,7 @@ index d9e1eff4830b3b956f0b914a2ff11c990ee3a5e3..4f52b4d4f1d64599435bb0c252764275
          if ((this.spawnFriendlies || this.spawnEnemies) && this.level.paperConfig().entities.spawning.perPlayerMobSpawns) { // don't count mobs when animals and monsters are disabled
              // re-set mob counts
              for (ServerPlayer player : this.level.getLocalPlayers()) { // Folia - region threading
-@@ -574,6 +589,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+@@ -573,6 +588,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
          } else {
              spawnCookie = NaturalSpawner.createState(chunkCount, this.level, this::getFullChunk, !this.level.paperConfig().entities.spawning.perPlayerMobSpawns ? new LocalMobCapCalculator(this.chunkMap) : null, false);
          }
@@ -1125,10 +1125,10 @@ index d9e1eff4830b3b956f0b914a2ff11c990ee3a5e3..4f52b4d4f1d64599435bb0c252764275
  
          profiler.pop();
 diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
-index 603e2937eb1634466d2d91792dc7ed3c141d192f..0c3993cabba01bc84333d250b221f55aaf36832a 100644
+index 92c2ccf07e64bc63ba18b95e929111da243d01be..6820ef4d66434c2018a1b8ef2d091156e77eef7b 100644
 --- a/net/minecraft/server/level/ServerLevel.java
 +++ b/net/minecraft/server/level/ServerLevel.java
-@@ -818,6 +818,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -814,6 +814,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
  
      public void tick(BooleanSupplier haveTime, final io.papermc.paper.threadedregions.TickRegions.TickRegionData region) { // Folia - regionised ticking
          final io.papermc.paper.threadedregions.RegionizedWorldData regionizedWorldData = this.getCurrentWorldData(); // Folia - regionised ticking
@@ -1136,16 +1136,16 @@ index 603e2937eb1634466d2d91792dc7ed3c141d192f..0c3993cabba01bc84333d250b221f55a
          ProfilerFiller profiler = Profiler.get();
          regionizedWorldData.setHandlingTick(true); // Folia - regionised ticking
          this.environmentAttributes().invalidateTickCache();
-@@ -855,22 +856,32 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
-         if (!this.isDebug() && runs) {
-             long tick = this.getRedstoneGameTime(); // Folia - region threading
+@@ -851,22 +852,32 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+         if (runs) {
+             long gameTime = this.getRedstoneGameTime(); // Folia - region threading
              profiler.push("blockTicks");
 +            foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.BLOCK_TICK); try { // Folia - profiler
-             regionizedWorldData.getBlockLevelTicks().tick(tick, paperConfig().environment.maxBlockTicks, this::tickBlock); // Paper - configurable max block ticks // Folia - region threading
+             regionizedWorldData.getBlockLevelTicks().tick(gameTime, paperConfig().environment.maxBlockTicks, this::tickBlock); // Paper - configurable max block ticks // Folia - region threading
 +            } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.BLOCK_TICK); } // Folia - profiler
              profiler.popPush("fluidTicks");
 +            foliaProfiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.FLUID_TICK); try { // Folia - profiler
-             regionizedWorldData.getFluidLevelTicks().tick(tick, paperConfig().environment.maxFluidTicks, this::tickFluid); // Paper - configurable max fluid ticks // Folia - region threading
+             regionizedWorldData.getFluidLevelTicks().tick(gameTime, paperConfig().environment.maxFluidTicks, this::tickFluid); // Paper - configurable max fluid ticks // Folia - region threading
 +            } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.FLUID_TICK); } // Folia - profiler
              profiler.pop();
          }
@@ -1169,7 +1169,7 @@ index 603e2937eb1634466d2d91792dc7ed3c141d192f..0c3993cabba01bc84333d250b221f55a
          }
  
          regionizedWorldData.setHandlingTick(false); // Folia - regionised ticking
-@@ -887,6 +898,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -883,6 +894,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          if (this.emptyTime < 300) {
              profiler.push("entities");
              if (this.dragonFight != null && runs) {
@@ -1177,7 +1177,7 @@ index 603e2937eb1634466d2d91792dc7ed3c141d192f..0c3993cabba01bc84333d250b221f55a
                  if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this, this.dragonFight.origin)) { // Folia - region threading
                  profiler.push("dragonFight");
                  this.dragonFight.tick();
-@@ -899,9 +911,13 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -895,9 +907,13 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                              null
                      );
                  } // Folia end - region threading
@@ -1191,7 +1191,7 @@ index 603e2937eb1634466d2d91792dc7ed3c141d192f..0c3993cabba01bc84333d250b221f55a
              regionizedWorldData // Folia - regionised ticking
                  .forEachTickingEntity( // Folia - regionised ticking
                      entity -> {
-@@ -929,9 +945,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -925,9 +941,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
                          }
                      }
                  );
@@ -1203,8 +1203,8 @@ index 603e2937eb1634466d2d91792dc7ed3c141d192f..0c3993cabba01bc84333d250b221f55a
 +            } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.TILE_ENTITY); } // Folia - profiler
              profiler.pop();
              } // Paper - option to disable ticking
-             regionizedWorldData.currentPrimedTnt = 0; // Spigot // Folia - regionised ticking
-@@ -1005,8 +1024,11 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+             regionizedWorldData.currentPrimedTnt = 0; // Paper - max TNT per tick // Folia - regionised ticking
+@@ -1003,8 +1022,11 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
      }
  
      public void tickCustomSpawners(final boolean spawnEnemies) {
@@ -1216,7 +1216,7 @@ index 603e2937eb1634466d2d91792dc7ed3c141d192f..0c3993cabba01bc84333d250b221f55a
          }
      }
  
-@@ -1469,6 +1491,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1467,6 +1489,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          profiler.incrementCounter("tickNonPassenger");
          entity.commonTick();
          final boolean isActive = io.papermc.paper.entity.activation.ActivationRange.checkIfActive(entity); // Paper - EAR 2
@@ -1229,7 +1229,7 @@ index 603e2937eb1634466d2d91792dc7ed3c141d192f..0c3993cabba01bc84333d250b221f55a
          if (isActive) { // Paper - EAR 2
          entity.tick();
          // Folia start - region threading
-@@ -1483,6 +1511,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1481,6 +1509,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          // Folia end - region threading
          } else {entity.inactiveTick();} // Paper - EAR 2
          profiler.pop();
@@ -1237,7 +1237,7 @@ index 603e2937eb1634466d2d91792dc7ed3c141d192f..0c3993cabba01bc84333d250b221f55a
  
          for (Entity passenger : entity.getPassengers()) {
              this.tickPassenger(entity, passenger, isActive); // Paper - EAR 2
-@@ -1498,6 +1527,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1496,6 +1525,12 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          if (entity.isRemoved() || entity.getVehicle() != vehicle) {
              entity.stopRiding();
          } else if (entity instanceof Player || this.getCurrentWorldData().hasEntityTickingEntity(entity)) { // Folia - region threading
@@ -1250,7 +1250,7 @@ index 603e2937eb1634466d2d91792dc7ed3c141d192f..0c3993cabba01bc84333d250b221f55a
              ProfilerFiller profiler = Profiler.get();
              profiler.push(entity.typeHolder()::getRegisteredName);
              profiler.incrementCounter("tickPassenger");
-@@ -1527,6 +1562,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1525,6 +1560,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
              for (Entity passenger : entity.getPassengers()) {
                  this.tickPassenger(entity, passenger, isActive); // Paper - EAR 2
              }
@@ -1259,10 +1259,10 @@ index 603e2937eb1634466d2d91792dc7ed3c141d192f..0c3993cabba01bc84333d250b221f55a
      }
  
 diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server/players/PlayerList.java
-index 2aff9949be20a794730e48c150945456feec1a32..538040567152809f1e614969b858fa6cf42fe358 100644
+index 514ae235d499f68703b20be2be7b05a120b06ffc..bf6e1c59c62c6cc28650a02980a6a59ecce5a362 100644
 --- a/net/minecraft/server/players/PlayerList.java
 +++ b/net/minecraft/server/players/PlayerList.java
-@@ -1038,6 +1038,7 @@ public abstract class PlayerList {
+@@ -1040,6 +1040,7 @@ public abstract class PlayerList {
      public void saveAll(final int interval) {
          // Paper end - Incremental chunk and player saving
          //io.papermc.paper.util.MCUtil.ensureMain("Save Players" , () -> { // Paper - Ensure main // Folia - region threading
@@ -1270,14 +1270,14 @@ index 2aff9949be20a794730e48c150945456feec1a32..538040567152809f1e614969b858fa6c
          // Paper start - Incremental chunk and player saving
              int numSaved = 0;
              final long now = System.nanoTime(); // Folia - region threading
-@@ -1049,7 +1050,9 @@ public abstract class PlayerList {
+@@ -1051,7 +1052,9 @@ public abstract class PlayerList {
              }
              // Folia end - region threading
              if (interval == -1 || now - player.lastSave >= timeInterval) { // Folia - region threading
 +                profiler.startTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.PLAYER_SAVE); try { // Folia - profiler
                  this.save(player);
 +                } finally { profiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.PLAYER_SAVE); } // Folia - profiler
-                 if (interval != -1 && ++numSaved >= io.papermc.paper.configuration.GlobalConfiguration.get().playerAutoSave.maxPerTick()) {
+                 if (interval != -1 && ++numSaved >= io.papermc.paper.configuration.GlobalConfiguration.get().players.autoSave.maxPerTick()) {
                      break;
                  }
 diff --git a/net/minecraft/world/entity/EntityType.java b/net/minecraft/world/entity/EntityType.java
@@ -1324,10 +1324,10 @@ index 9cd12e7781349a2d0b1dd2c41651409af1684db5..1dd323e48ac85e607051026b16170aab
          }
      }
 diff --git a/net/minecraft/world/level/Level.java b/net/minecraft/world/level/Level.java
-index 40f5246fd9505a2ada5351fa7f9ae83e45bb734c..cb569d164a29e4d910d47644a4d1691e6b15eeea 100644
+index dbd15ebe70b25abe7ce1b90528a5e79feede40b1..4bee404be425596d77845367dd07c20b207896c5 100644
 --- a/net/minecraft/world/level/Level.java
 +++ b/net/minecraft/world/level/Level.java
-@@ -197,6 +197,9 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+@@ -190,6 +190,9 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
      public final ca.spottedleaf.moonrise.patches.chunk_system.level.entity.EntityLookup moonrise$getEntityLookup() {
          return this.entityLookup;
      }
@@ -1337,7 +1337,7 @@ index 40f5246fd9505a2ada5351fa7f9ae83e45bb734c..cb569d164a29e4d910d47644a4d1691e
  
      @Override
      public final void moonrise$setEntityLookup(final ca.spottedleaf.moonrise.patches.chunk_system.level.entity.EntityLookup entityLookup) {
-@@ -889,6 +892,9 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+@@ -881,6 +884,9 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
          this.damageSources = new DamageSources(registryAccess);
          this.entityLookup = new ca.spottedleaf.moonrise.patches.chunk_system.level.entity.dfl.DefaultEntityLookup(this); // Paper - rewrite chunk system
          this.chunkPacketBlockController = this.paperConfig().anticheat.antiXray.enabled ? new io.papermc.paper.antixray.ChunkPacketBlockControllerAntiXray(this, executor) : io.papermc.paper.antixray.ChunkPacketBlockController.NO_OPERATION_INSTANCE; // Paper - Anti-Xray
@@ -1347,7 +1347,7 @@ index 40f5246fd9505a2ada5351fa7f9ae83e45bb734c..cb569d164a29e4d910d47644a4d1691e
      }
  
      public int getNextEntityId() {
-@@ -1527,11 +1533,15 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+@@ -1536,11 +1542,15 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
      }
  
      public void tickBlockEntities() {
@@ -1363,10 +1363,10 @@ index 40f5246fd9505a2ada5351fa7f9ae83e45bb734c..cb569d164a29e4d910d47644a4d1691e
          // Paper - Fix MC-117075 use removeAll - remove iterator in favour of indexed for loop, ensuring compile error if something uses iter incorrectly
          boolean tickBlockEntities = this.tickRateManager().runsNormally();
  
-@@ -1555,6 +1565,7 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+@@ -1567,6 +1577,7 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+             blockEntityTickers.removeAll(toRemove); // Folia - regionised ticking
          }
- 
-         blockEntityTickers.removeAll(toRemove); // Paper - Fix MC-117075 use removeAll // Folia - regionised ticking
+         // Paper end - Fix MC-117075 use removeAll
 +        } finally { profiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.TILE_ENTITY_TICK); } // Folia - profiler
          regionizedWorldData.setTickingBlockEntities(false); // Folia - regionised ticking
      }
@@ -1402,10 +1402,10 @@ index b7a9d07e49511773ba6d9ceb6603be3596e9ba53..b098801c88e824e9afe204638ccfe3e1
  
      private static <T extends BlockEntity> BlockEntityType<T> register(
 diff --git a/net/minecraft/world/level/chunk/LevelChunk.java b/net/minecraft/world/level/chunk/LevelChunk.java
-index 8ffb2ed8a02c306a8510c4ce390b371b3221184a..b5508c0488ba395ad9eb03baeee01922e2ec3364 100644
+index 94f2c5e0a0f73ef21f10d6c8546700a7a3504299..b1e6a6a577cd77fa5b52cc2a69c344df4a2a604e 100644
 --- a/net/minecraft/world/level/chunk/LevelChunk.java
 +++ b/net/minecraft/world/level/chunk/LevelChunk.java
-@@ -956,9 +956,12 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+@@ -937,9 +937,12 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
              if (!this.blockEntity.isRemoved() && this.blockEntity.hasLevel()) {
                  BlockPos pos = this.blockEntity.getBlockPos();
                  if (LevelChunk.this.isTicking(pos)) {
@@ -1418,7 +1418,7 @@ index 8ffb2ed8a02c306a8510c4ce390b371b3221184a..b5508c0488ba395ad9eb03baeee01922
                          BlockState blockState = LevelChunk.this.getBlockState(pos);
                          if (this.blockEntity.getType().isValid(blockState)) {
                              this.ticker.tick(LevelChunk.this.level, this.blockEntity.getBlockPos(), blockState, this.blockEntity);
-@@ -978,6 +981,7 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+@@ -959,6 +962,7 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
                                  );
                              } // Paper - Remove the Block Entity if it's invalid
                          }
@@ -1427,10 +1427,10 @@ index 8ffb2ed8a02c306a8510c4ce390b371b3221184a..b5508c0488ba395ad9eb03baeee01922
                          profiler.pop();
                      } catch (Throwable t) {
 diff --git a/net/minecraft/world/ticks/LevelTicks.java b/net/minecraft/world/ticks/LevelTicks.java
-index b28ca5a7ea4f68993568e74e7e5c1c7c696d7433..52a7da01ce84b93a4444a002effa261d20e1a707 100644
+index 5352805a42d61a3fcc448f41129452a431367b2a..b5c1145a2ce81799a92d04e3941d7e634272d6d9 100644
 --- a/net/minecraft/world/ticks/LevelTicks.java
 +++ b/net/minecraft/world/ticks/LevelTicks.java
-@@ -248,6 +248,12 @@ public class LevelTicks<T> implements LevelTickAccess<T> {
+@@ -249,6 +249,12 @@ public class LevelTicks<T> implements LevelTickAccess<T> {
      }
  
      private void runCollectedTicks(final BiConsumer<BlockPos, T> output) {

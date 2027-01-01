@@ -6,23 +6,23 @@ Subject: [PATCH] Max pending logins
 Should help the floodgates on launch
 
 diff --git a/net/minecraft/server/network/ServerLoginPacketListenerImpl.java b/net/minecraft/server/network/ServerLoginPacketListenerImpl.java
-index f3a246beee9812b0999acb1153d1f73a66fcf34b..eae5096f5ce28aa4bbe1cde689cb6de93fe53038 100644
+index 84be167b5c1c57e45f83633f4910f728bd48a8f9..cb55308274beab09a5cdde917043a652dad01568 100644
 --- a/net/minecraft/server/network/ServerLoginPacketListenerImpl.java
 +++ b/net/minecraft/server/network/ServerLoginPacketListenerImpl.java
-@@ -97,7 +97,7 @@ public class ServerLoginPacketListenerImpl implements ServerLoginPacketListener,
+@@ -110,7 +110,7 @@ public class ServerLoginPacketListenerImpl implements ServerLoginPacketListener,
              if (this.server.getPlayerList().pushPendingJoin(name, uniqueId, this.connection)) {
              // Folia end - region threading - rewrite login process
-             this.verifyLoginAndFinishConnectionSetup(Objects.requireNonNull(this.authenticatedProfile));
+             this.verifyLoginAndFinishConnectionSetup(Objects.requireNonNull(this.resolvedUserProfile));
 -            } // Folia - region threading - rewrite login process
 +            } else { --this.tick; } // Folia - region threading - rewrite login process // Folia - max concurrent logins
          }
  
          if (this.state == ServerLoginPacketListenerImpl.State.WAITING_FOR_DUPE_DISCONNECT
 diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server/players/PlayerList.java
-index 56af4edd824828250cbd630d180a9648c1d723a7..2aff9949be20a794730e48c150945456feec1a32 100644
+index 17d3aecf778dd97eb594d1520afff0cc748a889b..514ae235d499f68703b20be2be7b05a120b06ffc 100644
 --- a/net/minecraft/server/players/PlayerList.java
 +++ b/net/minecraft/server/players/PlayerList.java
-@@ -151,6 +151,17 @@ public abstract class PlayerList {
+@@ -150,6 +150,17 @@ public abstract class PlayerList {
              conflictingId = this.connectionById.get(byId);
  
              if (conflictingName == null && conflictingId == null) {
