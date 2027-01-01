@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/io/papermc/paper/threadedregions/worlds/LevelSubRegionShutdownThread.java
-@@ -1,0 +_,376 @@
+@@ -1,0 +_,442 @@
 +package io.papermc.paper.threadedregions.worlds;
 +
 +import ca.spottedleaf.concurrentutil.completable.CallbackCompletable;
@@ -15,6 +15,7 @@
 +import net.minecraft.world.entity.Entity;
 +import net.minecraft.world.level.ChunkPos;
 +import net.minecraft.world.phys.Vec3;
++import org.bukkit.craftbukkit.CraftServer;
 +import org.bukkit.event.player.PlayerTeleportEvent;
 +import org.jetbrains.annotations.NotNull;
 +
@@ -26,21 +27,31 @@
 +import java.util.concurrent.ExecutionException;
 +import java.util.concurrent.TimeUnit;
 +import java.util.concurrent.TimeoutException;
++import java.util.concurrent.atomic.AtomicBoolean;
 +
 +public class LevelSubRegionShutdownThread extends RegionShutdownThread {
 +    private final ServerLevel toUnload;
 +    private final CallbackCompletable<ServerLevel> unloadCallback = new CallbackCompletable<>();
++    //The observer must be completed exactly once, otherwise callers (sync/async unloadWorld) wait forever
++    private final AtomicBoolean callbackRetired = new AtomicBoolean();
 +
 +    @NotNull
 +    private Duration schedulerHaltTimeout = Duration.ZERO;
 +    private boolean doSaving = true;
-+    private boolean started = false;
++    private volatile boolean started = false;
 +
 +    /**
 +     * Bound for the pending task drain: queued tasks are allowed to reschedule themselves, so the
 +     * drain gives up after this many sweeps and reports whatever is left instead of never finishing.
 +     */
 +    private static final int MAX_PENDING_TASK_DRAIN_PASSES = 64;
++
++    /**
++     * Lower bound for waiting on leftover read references to release the write lock; the effective value
++     * is {@code max(schedulerHaltTimeout, this)}. On timeout the state is forced unreachable and unloading
++     * continues - it never spins here forever.
++     */
++    private static final long WRITE_LOCK_MIN_TIMEOUT_SECONDS = 30L;
 +
 +    public LevelSubRegionShutdownThread(String name, ServerLevel toUnload) {
 +        super(name);
@@ -77,13 +88,40 @@
 +    public void run() {
 +        LOGGER.info("Beginning unload task of level {}.", this.toUnload.dimension());
 +
++        try {
++            this.doUnload();
++        } catch (final Throwable thr) {
++            //Never let the unload thread die with the callback unfinished: callers (sync/async unloadWorld) would wait forever
++            LOGGER.error("Unexpected failure while unloading level {}", this.toUnload.dimension(), thr);
++        } finally {
++            //Regardless of the branch taken (normal, forced by timeout, early return, exception), complete the observer exactly once
++            this.retireCallback();
++        }
++    }
++
++    private void doUnload() {
 +        this.toUnload.levelUnloadStateLock.blockReadingReferencing(); // stop accepting any new reading reference prely
 +
-+        final boolean shutdownWriteLockHeld = this.toUnload.levelUnloadStateLock.acquireWrite();
++        //Wait for in-flight async placements/teleports to release their read references; with a timeout, then force - never spin forever
++        final long writeLockTimeoutNanos = Math.max(
++                this.schedulerHaltTimeout.toNanos(),
++                TimeUnit.SECONDS.toNanos(WRITE_LOCK_MIN_TIMEOUT_SECONDS)
++        );
++        final boolean shutdownWriteLockHeld = this.toUnload.levelUnloadStateLock.acquireWrite(
++                System.nanoTime() + writeLockTimeoutNanos
++        );
 +        if (!shutdownWriteLockHeld) {
-+            // already unreachable
-+            LOGGER.info("Level {} is already unloaded during global shutdown! Quitting.", this.toUnload.dimension());
-+            return;
++            if (this.toUnload.levelUnloadStateLock.isUnreachable()) {
++                //Global shutdown already handled this level
++                LOGGER.info("Level {} is already unloaded during global shutdown! Quitting.", this.toUnload.dimension());
++                return;
++            }
++
++            final int leaked = this.toUnload.levelUnloadStateLock.getCount();
++            LOGGER.error("Timed out after {} ms waiting for {} reading reference(s) of level {} to be released! "
++                            + "The references are leaked by an unfinished asynchronous operation; forcing the unload.",
++                    TimeUnit.NANOSECONDS.toMillis(writeLockTimeoutNanos), leaked, this.toUnload.dimension());
++            this.toUnload.levelUnloadStateLock.forceUnreachable();
 +        }
 +
 +        final CompletableFuture<Void> haltCallbackTask = new CompletableFuture<>();
@@ -130,18 +168,36 @@
 +        } finally {
 +            this.doRemoveLevel();
 +            this.finalizeLock();
-+            this.retireCallback();
 +        }
 +    }
 +
 +    private void doRemoveLevel() {
 +        LOGGER.info("Removing level...");
-+        RegionizedServer.getInstance().addTask(() -> {
-+            MinecraftServer.getServer().removeLevel(this.toUnload);
-+            RegionizedServer.getInstance().removeWorld(this.toUnload);
 +
-+            LOGGER.info("Removed level");
-+        });
++        //Remove from all three world containers in one place on this thread to keep the lookup inconsistent window minimal;
++        //getWorld(Key) additionally checks worlds membership so all queries behave the same during that window
++        try {
++            final CraftServer craftServer = this.toUnload.getCraftServer();
++            if (craftServer != null) {
++                craftServer.removeWorld(this.toUnload.getWorld());
++            }
++        } catch (final Throwable thr) {
++            LOGGER.error("Failed to remove level {} from the CraftServer world map!", this.toUnload.dimension(), thr);
++        }
++
++        try {
++            MinecraftServer.getServer().removeLevel(this.toUnload);
++        } catch (final Throwable thr) {
++            LOGGER.error("Failed to remove level {} from the MinecraftServer level map!", this.toUnload.dimension(), thr);
++        }
++
++        try {
++            RegionizedServer.getInstance().removeWorld(this.toUnload);
++        } catch (final Throwable thr) {
++            LOGGER.error("Failed to remove level {} from the RegionizedServer world list!", this.toUnload.dimension(), thr);
++        }
++
++        LOGGER.info("Removed level");
 +    }
 +
 +    public void waitForComplete() {
@@ -153,12 +209,22 @@
 +    }
 +
 +    private void retireCallback() {
-+        this.unloadCallback.complete(this.toUnload);
++        if (this.callbackRetired.compareAndSet(false, true)) {
++            this.unloadCallback.complete(this.toUnload);
++        }
 +    }
 +
 +    private void finalizeLock() {
 +        LOGGER.info("Leaving finalization safe point area of level {}", this.toUnload.dimension());
-+        this.toUnload.levelUnloadStateLock.acquireUnreachable();
++
++        //Do not use acquireUnreachable() which throws: the forced-by-timeout path always has leftover read references.
++        //Always push the state to unreachable here, and never let an exception hide the callback completion
++        final int held = this.toUnload.levelUnloadStateLock.getCount();
++        this.toUnload.levelUnloadStateLock.forceUnreachable();
++        if (held > 0) {
++            LOGGER.error("Level {} was finalised with {} leaked reading reference(s)! The level is unreachable now, "
++                    + "but the unfinished asynchronous operations holding those references must be inspected.", this.toUnload.dimension(), held);
++        }
 +    }
 +
 +    /**
