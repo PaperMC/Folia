@@ -12373,7 +12373,7 @@ index 032af705f18c72daa94d6b9afd6bce991d0aa090..603e2937eb1634466d2d91792dc7ed3c
  
      private static long currentLagCompensationTick() {
 diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
-index 3858cc2c5a6af580696525b0d4d57afbd7c31daf..90abffb1a137ad1438fb0cb461e5bf5d8e6b7043 100644
+index 3858cc2c5a6af580696525b0d4d57afbd7c31daf..c925dcaff7d02bbee5946b24489f5d4b4bfa5b39 100644
 --- a/net/minecraft/server/level/ServerPlayer.java
 +++ b/net/minecraft/server/level/ServerPlayer.java
 @@ -212,7 +212,7 @@ import org.slf4j.Logger;
@@ -12606,7 +12606,23 @@ index 3858cc2c5a6af580696525b0d4d57afbd7c31daf..90abffb1a137ad1438fb0cb461e5bf5d
              // CraftBukkit end
          } catch (Throwable t) {
              CrashReport report = CrashReport.forThrowable(t, "Ticking player");
-@@ -1535,8 +1697,326 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+@@ -1188,7 +1350,14 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+ 
+         // SPIGOT-943 - only call if they have an inventory open
+         if (this.containerMenu != this.inventoryMenu) {
+-            this.closeContainer(org.bukkit.event.inventory.InventoryCloseEvent.Reason.DEATH); // Paper - Inventory close reason
++            // Folia start - region threading
++            try {
++                this.closeContainer(org.bukkit.event.inventory.InventoryCloseEvent.Reason.DEATH); // Paper - Inventory close reason
++            } catch (final Throwable throwable) {
++                LOGGER.error("Failed to close container for {} during death", this.getScoreboardName(), throwable);
++                this.containerMenu = this.inventoryMenu;
++            }
++            // Folia end - region threading
+         }
+ 
+         net.kyori.adventure.text.Component apiDeathMessage = event.deathMessage() != null ? event.deathMessage() : net.kyori.adventure.text.Component.empty(); // Paper - Adventure
+@@ -1535,8 +1704,329 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
          }
      }
  
@@ -12790,6 +12806,9 @@ index 3858cc2c5a6af580696525b0d4d57afbd7c31daf..90abffb1a137ad1438fb0cb461e5bf5d
 +    public void preChangeDimension() {
 +        super.preChangeDimension();
 +        this.stopUsingItem();
++        if (this.containerMenu != this.inventoryMenu) {
++            this.closeContainer(org.bukkit.event.inventory.InventoryCloseEvent.Reason.TELEPORT);
++        }
 +    }
 +
 +    @Override
@@ -12933,7 +12952,7 @@ index 3858cc2c5a6af580696525b0d4d57afbd7c31daf..90abffb1a137ad1438fb0cb461e5bf5d
          if (this.isSleeping()) return null; // CraftBukkit - SPIGOT-3154
          if (this.isRemoved()) {
              return null;
-@@ -2599,7 +3079,30 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+@@ -2599,7 +3089,30 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
          return this.camera == null ? this : this.camera;
      }
  
@@ -12964,7 +12983,7 @@ index 3858cc2c5a6af580696525b0d4d57afbd7c31daf..90abffb1a137ad1438fb0cb461e5bf5d
          Entity oldCamera = this.getCamera();
          this.camera = newCamera == null ? this : newCamera;
          if (oldCamera != this.camera) {
-@@ -2618,16 +3121,19 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+@@ -2618,16 +3131,19 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
                  }
              }
              // Paper end - Add PlayerStartSpectatingEntityEvent and PlayerStopSpectatingEntity
@@ -12991,7 +13010,7 @@ index 3858cc2c5a6af580696525b0d4d57afbd7c31daf..90abffb1a137ad1438fb0cb461e5bf5d
          }
      }
  
-@@ -2753,7 +3259,6 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+@@ -2753,7 +3269,6 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
                  this.awardStat(Stats.DROP);
              }
          }
@@ -12999,7 +13018,7 @@ index 3858cc2c5a6af580696525b0d4d57afbd7c31daf..90abffb1a137ad1438fb0cb461e5bf5d
          return entity;
      }
  
-@@ -2963,11 +3468,11 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+@@ -2963,11 +3478,11 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
      }
  
      public void registerEnderPearl(final ThrownEnderpearl enderPearl) {
@@ -13013,7 +13032,7 @@ index 3858cc2c5a6af580696525b0d4d57afbd7c31daf..90abffb1a137ad1438fb0cb461e5bf5d
      }
  
      public Set<ThrownEnderpearl> getEnderPearls() {
-@@ -3169,7 +3674,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+@@ -3169,7 +3684,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
          this.experienceLevel = this.newLevel;
          this.totalExperience = this.newTotalExp;
          this.experienceProgress = 0;
@@ -18912,6 +18931,56 @@ index 189dc349bbd84059a7c3a56a072c959f40cdc7da..eab53d1b4573529db6ebb5e16c0b6a4b
          List<BlockPos> effectBlocks = entity.effectBlocks;
          if (gameTime % 40L == 0L) {
              boolean active = updateShape(level, pos, effectBlocks);
+diff --git a/net/minecraft/world/level/block/entity/ContainerOpenersCounter.java b/net/minecraft/world/level/block/entity/ContainerOpenersCounter.java
+index 6aed471bbf59330d58677bb0334e14ca23dadeff..866990fc28f337bb368a02585d89d6c8e3fc804b 100644
+--- a/net/minecraft/world/level/block/entity/ContainerOpenersCounter.java
++++ b/net/minecraft/world/level/block/entity/ContainerOpenersCounter.java
+@@ -48,6 +48,22 @@ public abstract class ContainerOpenersCounter {
+     public void incrementOpeners(
+         final LivingEntity entity, final Level level, final BlockPos pos, final BlockState blockState, final double maxInteractionRange
+     ) {
++        // Folia start - region threading
++        if (level instanceof net.minecraft.server.level.ServerLevel serverLevel
++            && !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(serverLevel, pos)) {
++            final BlockPos immutablePos = pos.immutable();
++            io.papermc.paper.threadedregions.RegionizedServer.getInstance().taskQueue.queueChunkTask(
++                serverLevel, immutablePos.getX() >> 4, immutablePos.getZ() >> 4,
++                () -> {
++                    final BlockState currentState = serverLevel.getBlockStateIfLoaded(immutablePos);
++                    if (currentState != null) {
++                        this.recheckOpeners(serverLevel, immutablePos, currentState);
++                    }
++                }
++            );
++            return;
++        }
++        // Folia end - region threading
+         int previous = this.openCount++;
+ 
+         // Paper start - Call BlockRedstoneEvent
+@@ -72,6 +88,22 @@ public abstract class ContainerOpenersCounter {
+     }
+ 
+     public void decrementOpeners(final LivingEntity entity, final Level level, final BlockPos pos, final BlockState blockState) {
++        // Folia start - region threading
++        if (level instanceof net.minecraft.server.level.ServerLevel serverLevel
++            && !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(serverLevel, pos)) {
++            final BlockPos immutablePos = pos.immutable();
++            io.papermc.paper.threadedregions.RegionizedServer.getInstance().taskQueue.queueChunkTask(
++                serverLevel, immutablePos.getX() >> 4, immutablePos.getZ() >> 4,
++                () -> {
++                    final BlockState currentState = serverLevel.getBlockStateIfLoaded(immutablePos);
++                    if (currentState != null) {
++                        this.recheckOpeners(serverLevel, immutablePos, currentState);
++                    }
++                }
++            );
++            return;
++        }
++        // Folia end - region threading
+         // Paper start - delay close callbacks
+         if (this.delayCallbacks()) {
+             scheduleRecheck(level, pos, blockState, 1);
 diff --git a/net/minecraft/world/level/block/entity/HopperBlockEntity.java b/net/minecraft/world/level/block/entity/HopperBlockEntity.java
 index 803e36f33c706d8484739cb21af25b9289dc8808..bdfce5533041d609f6ee94c888a6298a138a4e92 100644
 --- a/net/minecraft/world/level/block/entity/HopperBlockEntity.java
