@@ -1,0 +1,83 @@
+From: xucy10 <xucy0609@gmail.com>
+Date: Fri, 01 Jan 2027 19:43:59 +0800
+Subject: [PATCH] Harden level hot unload apis on the Bukkit layer
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Companion to the MC-side hardening: attach the unload waiter only after unloading started so the result is
+never lost; add removeWorld(World) for the unload thread to drop the level from the Bukkit world map;
+validate worlds membership in getWorld(Key) so all lookups stay consistent during the unload window.
+--
+2.44.0
+
+
+--- a/src/main/java/org/bukkit/craftbukkit/CraftServer.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftServer.java
+@@ -1382,23 +1382,7 @@
+             return false;
+         }
+ 
+-        /*try { // Folia - Level hot unload apis
+-            if (save) {
+-                handle.save(null, true, false); // Paper - Fix saving in unloadWorld
+-            }
+-
+-            handle.getChunkSource().close(save);
+-            io.papermc.paper.FeatureHooks.closeEntityManager(handle, save); // SPIGOT-6722: close entityManager // Paper - chunk system
+-        } catch (Exception ex) {
+-            this.getLogger().log(Level.SEVERE, null, ex);
+-        }
+-
+-        this.worlds.remove(world.getName().toLowerCase(Locale.ROOT));
+-        this.console.removeLevel(handle);*/ // Folia - Level hot unload apis
+         // Folia start - Level hot unload apis
+-        handle.levelUnloader.getUnloadCallback().addWaiter((ret, ex) -> {
+-            this.worlds.remove(world.getName().toLowerCase(Locale.ROOT));
+-        });
+         // use the timeout of folia by default
+         handle.levelUnloader.applySettings(java.time.Duration.ofSeconds(60), save);
+ 
+@@ -1443,17 +1427,17 @@
+             return;
+         }
+ 
+-        handle.levelUnloader.getUnloadCallback().addWaiter((_, _) -> {
+-            this.worlds.remove(world.getName().toLowerCase(Locale.ROOT));
+-
+-            callback.complete(true);
+-        });
+         // use the timeout of folia by default
+         handle.levelUnloader.applySettings(java.time.Duration.ofSeconds(60), save);
+ 
+         if (!handle.levelUnloader.startUnloading()) {
+             callback.complete(false);
+-        }
++            return;
++        }
++
++        //Attach the waiter only after unloading started: the unload may already be complete before addWaiter,
++        //and CallbackCompletable invokes waiters added to an already-completed future synchronously, so no result is lost
++        handle.levelUnloader.getUnloadCallback().addWaiter((_, _) -> callback.complete(true));
+     }
+     // Folia end
+ 
+@@ -1495,8 +1479,16 @@
+     public World getWorld(net.kyori.adventure.key.Key worldKey) {
+         ServerLevel level = console.getLevel(ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION, io.papermc.paper.adventure.PaperAdventure.asVanilla(worldKey)));
+         if (level == null) return null;
+-        return level.getWorld();
+-    }
++        World world = level.getWorld();
++        //Keep getWorld(String)/getWorld(UUID)/getWorld(Key) consistent across the unload window
++        return this.worlds.containsValue(world) ? world : null;
++    }
++
++    // Folia start - Level hot unload apis
++    public void removeWorld(World world) {
++        this.worlds.remove(world.getName().toLowerCase(Locale.ROOT));
++    }
++    // Folia end
+ 
+     public void addWorld(World world) {
+         // Check if a World already exists with the UID.

@@ -1,0 +1,450 @@
+From: xucy10 <xucy0609@gmail.com>
+Date: Fri, 01 Jan 2027 19:42:21 +0800
+Subject: [PATCH] Harden level hot unload apis for long-running servers
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Harden the world load/unload APIs (stacked on top of 0012-World-load-unload-APIs):
+1. Release read references exactly once on normal completion, abort and exception paths; force the unreachable
+   state after a write-lock wait timeout so the unload thread cannot deadlock;
+2. Remove the level from MinecraftServer/CraftServer/RegionizedServer in one place on the unload thread;
+3. Stop using queue methods that silently drop tasks, and handle enqueue failures explicitly;
+4. Record lastTeleportRecord for cross-dimension teleports so players migrate to their real previous world.
+--
+2.44.0
+
+
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -4304,76 +4304,96 @@
+     }
+ 
+     protected final void placeInAsync(ServerLevel originWorld, ServerLevel destination, long teleportFlags,
+-                                      EntityTreeNode passengerTree, java.util.function.Consumer<Entity> teleportComplete) {
+-        Vec3 pos = this.position();
+-        ChunkPos posChunk = new ChunkPos(
++                                      EntityTreeNode passengerTree, java.util.function.Consumer<Entity> teleportComplete,
++                                      Runnable teleportAborted) {
++        final Vec3 pos = this.position();
++        final ChunkPos posChunk = new ChunkPos(
+             ca.spottedleaf.moonrise.common.util.CoordinateUtils.getChunkX(pos),
+             ca.spottedleaf.moonrise.common.util.CoordinateUtils.getChunkZ(pos)
+         );
+ 
+-        // ensure the region is always ticking in case of a shutdown
+-        // otherwise, the shutdown will not be able to complete the shutdown as it requires a ticking region
+-        Long teleportHoldId = Long.valueOf(TELEPORT_HOLD_TICKET_GEN.getAndIncrement());
+-        originWorld.moonrise$getChunkTaskScheduler().chunkHolderManager.addTicketAtLevel(
+-            TicketType.TELEPORT_HOLD_TICKET, posChunk,
+-            ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager.MAX_TICKET_LEVEL,
+-            teleportHoldId
+-        );
+-        final ServerLevel.PendingTeleport pendingTeleport = new ServerLevel.PendingTeleport(passengerTree, pos);
+-        destination.pushPendingTeleport(pendingTeleport);
+-
+-        Runnable scheduleEntityJoin = () -> {
+-            io.papermc.paper.threadedregions.RegionizedServer.getInstance().taskQueue.queueTickTaskQueue(
+-                destination,
+-                ca.spottedleaf.moonrise.common.util.CoordinateUtils.getChunkX(pos), ca.spottedleaf.moonrise.common.util.CoordinateUtils.getChunkZ(pos),
+-                () -> {
+-                    if (!destination.removePendingTeleport(pendingTeleport)) {
+-                        // shutdown logic placed the entity already, and we are shutting down - do nothing to ensure
+-                        // we do not produce any errors here
+-                        return;
++        try {
++            // ensure the region is always ticking in case of a shutdown
++            // otherwise, the shutdown will not be able to complete the shutdown as it requires a ticking region
++            Long teleportHoldId = Long.valueOf(TELEPORT_HOLD_TICKET_GEN.getAndIncrement());
++            originWorld.moonrise$getChunkTaskScheduler().chunkHolderManager.addTicketAtLevel(
++                TicketType.TELEPORT_HOLD_TICKET, posChunk,
++                ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager.MAX_TICKET_LEVEL,
++                teleportHoldId
++            );
++            final ServerLevel.PendingTeleport pendingTeleport = new ServerLevel.PendingTeleport(passengerTree, pos);
++            destination.pushPendingTeleport(pendingTeleport);
++
++            Runnable scheduleEntityJoin = () -> {
++                //Do not use queueTickTaskQueue which silently drops tasks; check the enqueue result explicitly
++                final var joinTask = io.papermc.paper.threadedregions.RegionizedServer.getInstance().taskQueue.createTickTaskQueue(
++                    destination,
++                    ca.spottedleaf.moonrise.common.util.CoordinateUtils.getChunkX(pos), ca.spottedleaf.moonrise.common.util.CoordinateUtils.getChunkZ(pos),
++                    () -> {
++                        if (!destination.removePendingTeleport(pendingTeleport)) {
++                            // shutdown logic placed the entity already, and we are shutting down - do nothing to ensure
++                            // we do not produce any errors here
++                            //The read reference held by the caller must be released here, otherwise the unload thread can never acquire the write lock
++                            if (teleportAborted != null) {
++                                teleportAborted.run();
++                            }
++                            return;
++                        }
++                        originWorld.moonrise$getChunkTaskScheduler().chunkHolderManager.removeTicketAtLevel(
++                            TicketType.TELEPORT_HOLD_TICKET, posChunk,
++                            ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager.MAX_TICKET_LEVEL,
++                            teleportHoldId
++                        );
++                        List<EntityTreeNode> fullTree = passengerTree.getFullTree();
++                        for (EntityTreeNode node : fullTree) {
++                            node.root.placeSingleSync(originWorld, destination, node, teleportFlags);
++                        }
++
++                        // restore passenger tree
++                        passengerTree.restore();
++                        passengerTree.adjustRiders(true);
++
++                        // invoke post dimension change now
++                        for (EntityTreeNode node : fullTree) {
++                            node.root.postChangeDimension();
++                        }
++
++                        if (teleportComplete != null) {
++                            teleportComplete.accept(Entity.this);
++                        }
+                     }
+-                    originWorld.moonrise$getChunkTaskScheduler().chunkHolderManager.removeTicketAtLevel(
+-                        TicketType.TELEPORT_HOLD_TICKET, posChunk,
+-                        ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager.MAX_TICKET_LEVEL,
+-                        teleportHoldId
+-                    );
+-                    List<EntityTreeNode> fullTree = passengerTree.getFullTree();
+-                    for (EntityTreeNode node : fullTree) {
+-                        node.root.placeSingleSync(originWorld, destination, node, teleportFlags);
++                );
++
++                if ((joinTask == null || !joinTask.queue()) && teleportAborted != null) {
++                    //The regional queue was destroyed or merged, so the task will never run; the entity is placed
++                    //by the unload flow (finishTeleportations) instead. Only the reference must not leak here.
++                    teleportAborted.run();
++                }
++            };
++
++            if ((teleportFlags & TELEPORT_FLAG_LOAD_CHUNK) != 0L) {
++                destination.loadChunksForMoveAsync(
++                    this.getBoundingBox(), ca.spottedleaf.concurrentutil.util.Priority.HIGHER,
++                    (chunkList) -> {
++                        for (net.minecraft.world.level.chunk.ChunkAccess chunk : chunkList) {
++                            destination.moonrise$getChunkTaskScheduler().chunkHolderManager.addTicketAtLevel(
++                                TicketType.POST_TELEPORT, chunk.getPos(),
++                                ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager.FULL_LOADED_TICKET_LEVEL,
++                                null
++                            );
++                        }
++                        scheduleEntityJoin.run();
+                     }
+-
+-                    // restore passenger tree
+-                    passengerTree.restore();
+-                    passengerTree.adjustRiders(true);
+-
+-                    // invoke post dimension change now
+-                    for (EntityTreeNode node : fullTree) {
+-                        node.root.postChangeDimension();
+-                    }
+-
+-                    if (teleportComplete != null) {
+-                        teleportComplete.accept(Entity.this);
+-                    }
+-                }
+-            );
+-        };
+-
+-        if ((teleportFlags & TELEPORT_FLAG_LOAD_CHUNK) != 0L) {
+-            destination.loadChunksForMoveAsync(
+-                this.getBoundingBox(), ca.spottedleaf.concurrentutil.util.Priority.HIGHER,
+-                (chunkList) -> {
+-                    for (net.minecraft.world.level.chunk.ChunkAccess chunk : chunkList) {
+-                        destination.moonrise$getChunkTaskScheduler().chunkHolderManager.addTicketAtLevel(
+-                            TicketType.POST_TELEPORT, chunk.getPos(),
+-                            ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager.FULL_LOADED_TICKET_LEVEL,
+-                            null
+-                        );
+-                    }
+-                    scheduleEntityJoin.run();
+-                }
+-            );
+-        } else {
+-            scheduleEntityJoin.run();
++                );
++            } else {
++                scheduleEntityJoin.run();
++            }
++        } catch (final Throwable thr) {
++            //On errors while loading/enqueuing, still release the read reference held by the caller
++            if (teleportAborted != null) {
++                teleportAborted.run();
++            }
++            throw thr;
+         }
+     }
+ 
+@@ -4502,11 +4522,20 @@
+         if (!destination.levelUnloadStateLock.acquireRead()) {
+             return false;
+         }
++        //The read reference must be released exactly once: normal completion, aborted by the unload flow, and exception paths
++        final java.util.concurrent.atomic.AtomicBoolean referenceReleased = new java.util.concurrent.atomic.AtomicBoolean();
++        final Runnable releaseReference = () -> {
++            if (referenceReleased.compareAndSet(false, true)) {
++                destination.levelUnloadStateLock.releaseRead();
++            }
++        };
+         final java.util.function.Consumer<Entity> finalTeleportComplete = entity -> {
+-            destination.levelUnloadStateLock.releaseRead();
++            releaseReference.run();
+ 
+             if (teleportComplete != null) teleportComplete.accept(entity);
+         };
++
++        try {
+         // Folia end
+ 
+         // TODO any events that can modify go HERE
+@@ -4565,12 +4594,35 @@
+         }
+ 
+         for (EntityTreeNode node : fullPassengerTree) {
++            //Capture the pre-teleport position/rotation first: transform moves the entity and the origin would be lost afterwards
++            final Entity oldRoot = node.root;
++            final ServerLevel lastLevel = (ServerLevel) oldRoot.level;
++            final Vec3 lastPos = oldRoot.position();
++            final float lastYaw = oldRoot.yRot;
++            final float lastPitch = oldRoot.xRot;
++
+             node.root = node.root.transformForAsyncTeleport(destination, pos, yaw, pitch, velocity);
+-        }
+-
+-        passengerTree.root.placeInAsync(originWorld, destination, teleportFlags, passengerTree, finalTeleportComplete); // Folia - Level hot unload apis
++
++            //Cross-dimension teleports must record this too, otherwise a player whose origin world is unloaded gets migrated to the wrong place
++            //(the old code only recorded it in the same-region branch)
++            // Folia start - Level hot unload apis
++            node.root.lastTeleportRecord = io.papermc.paper.threadedregions.entity.TeleportRecord.create(
++                    lastLevel,
++                    lastPos,
++                    lastYaw,
++                    lastPitch
++            );
++            // Folia end
++        }
++
++        passengerTree.root.placeInAsync(originWorld, destination, teleportFlags, passengerTree, finalTeleportComplete, releaseReference); // Folia - Level hot unload apis
+ 
+         return true;
++        } catch (final Throwable thr) {
++            //On errors during event/transform/enqueue, still release the reference
++            releaseReference.run();
++            throw thr;
++        }
+     }
+ 
+     public void preChangeDimension() {
+@@ -4853,6 +4905,15 @@
+             // failed, destination is under unloading process
+             return false;
+         }
++        //The read reference must be released exactly once: normal completion, abort (pending teleport removed by the unload flow), and exception paths
++        final java.util.concurrent.atomic.AtomicBoolean referenceReleased = new java.util.concurrent.atomic.AtomicBoolean();
++        final Runnable releaseReference = () -> {
++            if (referenceReleased.compareAndSet(false, true)) {
++                destination.levelUnloadStateLock.releaseRead();
++            }
++        };
++
++        try {
+         // Folia end
+ 
+         // first, remove entity/passengers from world
+@@ -4891,6 +4952,8 @@
+             if (!originWorld.removePendingTeleport(beforeFindDestination)) {
+                 // the shutdown thread has placed us back into the origin world at the original position
+                 // we just have to abandon this teleport to prevent duplication
++                //Still release the reference, otherwise the unload thread can never acquire the write lock
++                releaseReference.run();
+                 return;
+             }
+             originWorld.moonrise$getChunkTaskScheduler().chunkHolderManager.removeTicketAtLevel(
+@@ -4913,13 +4976,14 @@
+                     }
+                     // Folia start - Level hot load/unload apis
+                     // all done, release the read reference
+-                    destination.levelUnloadStateLock.releaseRead();
++                    releaseReference.run();
+                     // Folia end
+ 
+                     if (teleportComplete != null) {
+                         teleportComplete.accept(teleported);
+                     }
+-                }
++                },
++                releaseReference // Folia - Level hot unload apis: also release when the placement is aborted
+             );
+         });
+ 
+@@ -4927,6 +4991,11 @@
+         passengerTree.root.findOrCreatePortalAsync(originWorld, portalPos, destination, type, portalInfoCompletable);
+ 
+         return true;
++    } catch (final Throwable thr) {
++        //On errors while detaching/transforming/enqueuing the entity tree, still release the reference
++        releaseReference.run();
++        throw thr;
++    }
+     }
+     // Folia end - region threading
+     // Folia start - fix passenger desync
+
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -1695,11 +1695,16 @@
+ 
+         final ServerLevel respawnWorld = respawnWorldLookup;
+         final ServerLevel finalToLockRelease = toLockRelease;
++        //The read reference must be released exactly once: normal completion, aborted by the unload flow, and exception/failure paths
++        final java.util.concurrent.atomic.AtomicBoolean referenceReleased = new java.util.concurrent.atomic.AtomicBoolean();
++        final Runnable releaseReference = () -> {
++            if (finalToLockRelease != null && referenceReleased.compareAndSet(false, true)) {
++                finalToLockRelease.levelUnloadStateLock.releaseRead();
++            }
++        };
+ 
+         var finalRespawnCompleteCallback = (java.util.function.Consumer<ServerPlayer>) player -> {
+-            if (finalToLockRelease != null) {
+-                finalToLockRelease.levelUnloadStateLock.releaseRead();
+-            }
++            releaseReference.run();
+ 
+             if (respawnComplete != null) {
+                 respawnComplete.accept(player);
+@@ -1726,6 +1731,12 @@
+ 
+         // set up post spawn location logic
+         spawnPosComplete.addWaiter((spawnLoc, throwable) -> {
++            if (spawnLoc == null) {
++                //No respawn position or chunk loading failed: release the reference and finish this respawn, instead of neither releasing nor notifying
++                LOGGER.error("Failed to determine a respawn location for {}", this.getScoreboardName(), throwable);
++                finalRespawnCompleteCallback.accept(ServerPlayer.this);
++                return;
++            }
+             // update pos and velocity
+             ServerPlayer.this.setPosRaw(spawnLoc.getX(), spawnLoc.getY(), spawnLoc.getZ());
+             ServerPlayer.this.setYRot(spawnLoc.getYaw());
+@@ -1759,7 +1770,8 @@
+                     if (finalRespawnCompleteCallback != null) { // Folia - Level hot unload apis
+                         finalRespawnCompleteCallback.accept(ServerPlayer.this); // Folia - Level hot unload apis
+                     }
+-                }
++                },
++                releaseReference // Folia - Level hot unload apis: also release when the placement is aborted
+             );
+         });
+ 
+
+--- a/net/minecraft/server/network/config/PrepareSpawnTask.java
++++ b/net/minecraft/server/network/config/PrepareSpawnTask.java
+@@ -114,6 +114,9 @@
+                 }
+             }
+             // Folia end
++            //The reference may also fail synchronously before the callback is registered; every failure path must release it
++            final ServerLevel finalSpawnLevel = spawnLevel;
++            try {
+             // Folia start - region threading
+             CompletableFuture<Vec3> spawnPosition = new java.util.concurrent.CompletableFuture<>();
+             if (loadedPosition.position().isPresent()) {
+@@ -134,11 +137,15 @@
+             // Folia end - region threading
+             // Paper end - move logic in Entity to here, to use bukkit supplied world UUID & reset to main world spawn if no valid world is found
+             // Folia start - Level hot unload apis
+-            final ServerLevel finalSpawnLevel = spawnLevel;
+             spawnPosition.whenComplete((_, _) -> finalSpawnLevel.levelUnloadStateLock.releaseRead());
+             // Folia end
+             Vec2 spawnAngle = loadedPosition.rotation().orElse(new Vec2(respawnData.yaw(), respawnData.pitch()));
+             this.state = new PrepareSpawnTask.Preparing(spawnLevel, spawnPosition, spawnAngle);
++            } catch (Throwable thr) {
++                //Callback not registered yet: release manually, otherwise this level's write lock can never be acquired
++                finalSpawnLevel.levelUnloadStateLock.releaseRead();
++                throw thr;
++            }
+         }
+     }
+ 
+@@ -297,9 +304,16 @@
+                     }
+                     // Folia end
+                 // Paper end - PlayerSpawnLocationEvent
+-                ChunkPos spawnChunk = ChunkPos.containing(BlockPos.containing(spawnPosition));
+-                this.chunkLoadFuture = ((ca.spottedleaf.moonrise.patches.chunk_system.MoonriseChunkLoadCounter)this.chunkLoadCounter).trackLoadWithRadius(this.spawnLevel, spawnChunk, 3, net.minecraft.world.level.chunk.status.ChunkStatus.FULL, ca.spottedleaf.concurrentutil.util.Priority.HIGH, () -> { Preparing.this.spawnLevel.getChunkSource().addTicketWithRadius(TicketType.PLAYER_SPAWN, spawnChunk, 3); }); // Paper - rewrite chunk system
+-                    this.chunkLoadFuture.whenComplete((_,_) -> this.spawnLevel.levelUnloadStateLock.releaseRead()); // Folia - Level hot unload apis
++                    final ServerLevel finalChunkLoadLevel = this.spawnLevel;
++                    ChunkPos spawnChunk = ChunkPos.containing(BlockPos.containing(spawnPosition));
++                    try {
++                        this.chunkLoadFuture = ((ca.spottedleaf.moonrise.patches.chunk_system.MoonriseChunkLoadCounter)this.chunkLoadCounter).trackLoadWithRadius(this.spawnLevel, spawnChunk, 3, net.minecraft.world.level.chunk.status.ChunkStatus.FULL, ca.spottedleaf.concurrentutil.util.Priority.HIGH, () -> { Preparing.this.spawnLevel.getChunkSource().addTicketWithRadius(TicketType.PLAYER_SPAWN, spawnChunk, 3); }); // Paper - rewrite chunk system
++                    } catch (Throwable thr) {
++                        //When the synchronous load fails the future never completes and the callback never fires, so release here
++                        finalChunkLoadLevel.levelUnloadStateLock.releaseRead();
++                        throw thr;
++                    }
++                    this.chunkLoadFuture.whenComplete((_,_) -> finalChunkLoadLevel.levelUnloadStateLock.releaseRead()); // Folia - Level hot unload apis
+                 PrepareSpawnTask.this.loadListener.start(LevelLoadListener.Stage.LOAD_PLAYER_CHUNKS, this.chunkLoadCounter.totalChunks());
+                 PrepareSpawnTask.this.loadListener.updateFocus(this.spawnLevel.dimension(), spawnChunk);
+             }
+
+--- a/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
+@@ -233,9 +233,17 @@
+                 serverPlayer.setServerLevel(worldLookup);
+             }
+             var world = worldLookup;
++            //The read reference must be released exactly once: placement completes, enqueue fails, or a synchronous error occurs
++            final java.util.concurrent.atomic.AtomicBoolean referenceReleased = new java.util.concurrent.atomic.AtomicBoolean();
++            final Runnable releaseReference = () -> {
++                if (referenceReleased.compareAndSet(false, true)) {
++                    world.levelUnloadStateLock.releaseRead();
++                }
++            };
+             // note: the following logics would always be successfully executed, otherwise the server go crashed
+             // so do not care the exception handling of the callbacks following
+             // Folia end
++            try {
+             world.moonrise$getChunkTaskScheduler().scheduleTickingState(
+                     chunkPos.x(), chunkPos.z(), net.minecraft.server.level.FullChunkStatus.ENTITY_TICKING, true,
+                     ca.spottedleaf.concurrentutil.util.Priority.HIGHER,
+@@ -245,21 +253,34 @@
+                                 ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager.ENTITY_TICKING_TICKET_LEVEL,
+                                 null
+                         );
+-                        io.papermc.paper.threadedregions.RegionizedServer.getInstance().taskQueue.queueTickTaskQueue(
+-                                world, chunkPos.x(), chunkPos.z(), () -> {
++                        //Do not use queueTickTaskQueue which silently drops tasks; check the enqueue result explicitly
++                        final ca.spottedleaf.concurrentutil.executor.PrioritisedExecutor.PrioritisedTask placementTask =
++                                io.papermc.paper.threadedregions.RegionizedServer.getInstance().taskQueue.createTickTaskQueue(
++                                        world, chunkPos.x(), chunkPos.z(), () -> {
+                                     try { // Folia - Level hot unload apis
+                                     net.minecraft.server.network.ServerConfigurationPacketListenerImpl.this.prepareSpawnTask.spawnPlayer(
+                                             this.connection, commonListenerCookie, serverPlayer
+                                     );
+                                     // Folia start - Level hot unload apis
+                                     } finally {
+-                                        world.levelUnloadStateLock.releaseRead();
++                                        releaseReference.run();
+                                     }
+                                     // Folia end
+                                 }
+                         );
++                        if (placementTask == null || !placementTask.queue()) {
++                            //A destroyed/cancelled queue means the task never runs: release the reference and disconnect instead of leaving the login hanging
++                            LOGGER.error("Failed to queue player placement task for level {}", world.dimension());
++                            releaseReference.run();
++                            net.minecraft.server.network.ServerConfigurationPacketListenerImpl.this.disconnect(DISCONNECT_REASON_INVALID_DATA);
++                        }
+                     }
+             );
++            } catch (Exception thr) {
++                //Chunk scheduling itself failed synchronously: the placement task will not run, so release the reference
++                releaseReference.run();
++                throw thr;
++            }
+             // Folia end - region threading - rewrite login process
+         } catch (Exception e) {
+             LOGGER.error("Couldn't place player in world", e);

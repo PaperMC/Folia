@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xucy10 <xucy0609@gmail.com>
+Date: Thu, 18 Dec 2026 00:00:00 +0800
+Subject: [PATCH] World load/unload APIs for CraftServer
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Implements runtime world creation and unloading in CraftServer by routing the work
+onto the global tick thread and driving the per-level unloader.
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftServer.java b/src/main/java/org/bukkit/craftbukkit/CraftServer.java
+index 8dc40ef2c06336a1429a201f57d8d582e2123e70..69b15db760a1011c95065af5a60af3dc6ed8eaae 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftServer.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftServer.java
+@@ -275,7 +275,7 @@ public final class CraftServer implements Server {
+     private final StructureManager structureManager;
+     final DedicatedServer console;
+     private final DedicatedPlayerList playerList;
+-    private final Map<String, World> worlds = new LinkedHashMap<>();
++    private final Map<String, World> worlds = new java.util.concurrent.ConcurrentHashMap<>(); // Folia - Fix level hot loading/unloading apis
+     private YamlConfiguration configuration;
+     private YamlConfiguration commandsConfiguration;
+     private final Yaml yaml = new Yaml(new SafeConstructor(new LoaderOptions()));
+@@ -1203,7 +1203,8 @@ public final class CraftServer implements Server {
+ 
+     @Override
+     public World createWorld(WorldCreator creator) {
+-        if (true) throw new UnsupportedOperationException(); // Folia - not implemented properly yet
++        // if (true) throw new UnsupportedOperationException(); // Folia - not implemented properly yet // Folia - Level hot load apis
++        io.papermc.paper.threadedregions.RegionizedServer.ensureGlobalTickThread("Call createWorld off global region!"); // Folia - Level hot load apis
+         Preconditions.checkState(this.console.getAllLevels().iterator().hasNext(), "Cannot create additional worlds on STARTUP");
+         //Preconditions.checkState(!this.console.isIteratingOverLevels, "Cannot create a world while worlds are being ticked"); // Paper - Cat - Temp disable. We'll see how this goes.
+         Preconditions.checkArgument(creator != null, "WorldCreator cannot be null");
+@@ -1353,7 +1354,8 @@ public final class CraftServer implements Server {
+ 
+     @Override
+     public boolean unloadWorld(World world, boolean save) {
+-        if (true) throw new UnsupportedOperationException(); // Folia - not implemented properly yet
++        // if (true) throw new UnsupportedOperationException(); // Folia - not implemented properly yet // Folia - Level hot unload apis
++        io.papermc.paper.threadedregions.RegionizedServer.ensureGlobalTickThread("Call unloadWorld off global region!"); // Folia - Level hot unload apis
+         //Preconditions.checkState(!this.console.isIteratingOverLevels, "Cannot unload a world while worlds are being ticked"); // Paper - Cat - Temp disable. We'll see how this goes.
+         if (world == null) {
+             return false;
+@@ -1378,7 +1380,7 @@ public final class CraftServer implements Server {
+             return false;
+         }
+ 
+-        try {
++        /*try { // Folia - Level hot unload apis
+             if (save) {
+                 handle.save(null, true, false); // Paper - Fix saving in unloadWorld
+             }
+@@ -1390,10 +1392,69 @@ public final class CraftServer implements Server {
+         }
+ 
+         this.worlds.remove(world.getName().toLowerCase(Locale.ROOT));
+-        this.console.removeLevel(handle);
++        this.console.removeLevel(handle);*/ // Folia - Level hot unload apis
++        // Folia start - Level hot unload apis
++        handle.levelUnloader.getUnloadCallback().addWaiter((ret, ex) -> {
++            this.worlds.remove(world.getName().toLowerCase(Locale.ROOT));
++        });
++        // use the timeout of folia by default
++        handle.levelUnloader.applySettings(java.time.Duration.ofSeconds(60), save);
++
++        if (!handle.levelUnloader.startUnloading()) {
++            return false;
++        }
++
++        handle.levelUnloader.waitForComplete();
++        // Folia end
+         return true;
+     }
+ 
++    // Folia start - Async world unloading api
++    public void unloadWorld(World world, boolean save, java.util.concurrent.CompletableFuture<Boolean> callback) {
++        io.papermc.paper.threadedregions.RegionizedServer.ensureGlobalTickThread("Call unloadWorld off global region!"); // Folia - Level hot unload apis
++
++        if (world == null) {
++            callback.complete(false);
++            return;
++        }
++
++        ServerLevel handle = ((CraftWorld) world).getHandle();
++
++        if (this.console.getLevel(handle.dimension()) == null) {
++            callback.complete(false);
++            return;
++        }
++
++        if (handle.dimension() == net.minecraft.world.level.Level.OVERWORLD) {
++            callback.complete(false);
++            return;
++        }
++
++        if (!handle.players().isEmpty()) {
++            callback.complete(false);
++            return;
++        }
++
++        WorldUnloadEvent event = new WorldUnloadEvent(handle.getWorld());
++        if (!event.callEvent()) {
++            callback.complete(false);
++            return;
++        }
++
++        handle.levelUnloader.getUnloadCallback().addWaiter((_, _) -> {
++            this.worlds.remove(world.getName().toLowerCase(Locale.ROOT));
++
++            callback.complete(true);
++        });
++        // use the timeout of folia by default
++        handle.levelUnloader.applySettings(java.time.Duration.ofSeconds(60), save);
++
++        if (!handle.levelUnloader.startUnloading()) {
++            callback.complete(false);
++        }
++    }
++    // Folia end
++
+     @Override
+     public World getRespawnWorld() {
+         return this.console.findRespawnDimension().getWorld();
