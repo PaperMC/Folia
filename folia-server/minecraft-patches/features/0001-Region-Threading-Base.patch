@@ -13275,7 +13275,7 @@ index e984364e409ef98af35d7628da0b39ec8c9befcd..eac3d5c41f79172571f3ecfb8686b895
          }
  
 diff --git a/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java b/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
-index f775139fcb1058a1f5f8adc4556f25fda2a37367..9845722deb09862f97e4756cc659ca5bda3bd494 100644
+index f775139fcb1058a1f5f8adc4556f25fda2a37367..765d2c726334cb88cf32d6c200b971647673c4e7 100644
 --- a/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
 +++ b/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
 @@ -53,6 +53,7 @@ public class ServerConfigurationPacketListenerImpl extends ServerCommonPacketLis
@@ -13286,7 +13286,7 @@ index f775139fcb1058a1f5f8adc4556f25fda2a37367..9845722deb09862f97e4756cc659ca5b
  
      public ServerConfigurationPacketListenerImpl(final MinecraftServer server, final Connection connection, final CommonListenerCookie cookie) {
          super(server, connection, cookie);
-@@ -207,13 +208,40 @@ public class ServerConfigurationPacketListenerImpl extends ServerCommonPacketLis
+@@ -207,13 +208,41 @@ public class ServerConfigurationPacketListenerImpl extends ServerCommonPacketLis
                  return;
              }
  
@@ -13296,8 +13296,10 @@ index f775139fcb1058a1f5f8adc4556f25fda2a37367..9845722deb09862f97e4756cc659ca5b
                  this.disconnect(loginError);
                  return;
              }
- 
+-
 -            Objects.requireNonNull(this.prepareSpawnTask).spawnPlayer(this.connection, this.createCookie(this.clientInformation));
++            playerList.countConnection(this.connection, Integer.MAX_VALUE); // Folia - region threading
++
 +            // Folia start - region threading
 +            final Connection connection = this.connection;
 +            final CommonListenerCookie commonListenerCookie = this.createCookie(this.clientInformation);
@@ -13329,7 +13331,7 @@ index f775139fcb1058a1f5f8adc4556f25fda2a37367..9845722deb09862f97e4756cc659ca5b
          } catch (Exception e) {
              LOGGER.error("Couldn't place player in world", e);
              this.disconnect(DISCONNECT_REASON_INVALID_DATA);
-@@ -273,7 +301,7 @@ public class ServerConfigurationPacketListenerImpl extends ServerCommonPacketLis
+@@ -273,7 +302,7 @@ public class ServerConfigurationPacketListenerImpl extends ServerCommonPacketLis
      // Paper start
      @Override
      public void disconnectAsync(final net.minecraft.network.DisconnectionDetails disconnectionInfo) {
@@ -13992,7 +13994,7 @@ index e47df01ef5e148a2047463acd760c1d001c7109c..14120914c37fbddbd64c5afca6a5aecf
              parsedDate = defaultValue;
          }
 diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server/players/PlayerList.java
-index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc748a889b 100644
+index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..0ca70f8eebc5dd3e5ed476e1994403d0d98e9785 100644
 --- a/net/minecraft/server/players/PlayerList.java
 +++ b/net/minecraft/server/players/PlayerList.java
 @@ -113,10 +113,10 @@ public abstract class PlayerList {
@@ -14008,7 +14010,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
      private final UserBanList bans;
      private final IpBanList ipBans;
      private final ServerOpList ops;
-@@ -133,9 +133,63 @@ public abstract class PlayerList {
+@@ -133,9 +133,67 @@ public abstract class PlayerList {
  
      // CraftBukkit start
      private org.bukkit.craftbukkit.CraftServer cserver;
@@ -14058,8 +14060,12 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
 +        }
 +    }
 +
-+    private boolean countConnection(Connection conn, int limit) {
++    public boolean countConnection(Connection conn, int limit) {
 +        synchronized (this.connectionsStateLock) {
++            if (this.usersCountedAgainstLimit.contains(conn)) {
++                // already counted at login
++                return true;
++            }
 +            int count = this.usersCountedAgainstLimit.size();
 +            if (count >= limit) {
 +                return false;
@@ -14073,7 +14079,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
      public PlayerList(
          final MinecraftServer server,
          final LayeredRegistryAccess<RegistryLayer> registries,
-@@ -169,6 +223,10 @@ public abstract class PlayerList {
+@@ -169,6 +227,10 @@ public abstract class PlayerList {
          String address = connection.getLoggableAddress(this.server.logIPs());
          LevelData levelData = level.getLevelData();
          ServerGamePacketListenerImpl playerConnection = new ServerGamePacketListenerImpl(this.server, connection, player, cookie);
@@ -14084,7 +14090,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
          connection.setupInboundProtocol(
              GameProtocols.SERVERBOUND_TEMPLATE.bind(RegistryFriendlyByteBuf.decorator(this.server.registryAccess()), playerConnection), playerConnection
          );
-@@ -204,7 +262,7 @@ public abstract class PlayerList {
+@@ -204,7 +266,7 @@ public abstract class PlayerList {
          this.sendPlayerPermissionLevel(player);
          player.getStats().markAllDirty();
          player.getRecipeBook().sendInitialRecipeBook(player);
@@ -14093,7 +14099,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
          this.server.invalidateStatus();
          MutableComponent component;
          if (player.getGameProfile().name().equalsIgnoreCase(oldName)) {
-@@ -245,7 +303,7 @@ public abstract class PlayerList {
+@@ -245,7 +307,7 @@ public abstract class PlayerList {
          this.cserver.getPluginManager().callEvent(playerJoinEvent);
  
          if (!player.connection.isAcceptingMessages()) {
@@ -14102,7 +14108,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
          }
  
          final net.kyori.adventure.text.Component jm = playerJoinEvent.joinMessage();
-@@ -260,8 +318,7 @@ public abstract class PlayerList {
+@@ -260,8 +322,7 @@ public abstract class PlayerList {
          ClientboundPlayerInfoUpdatePacket packet = ClientboundPlayerInfoUpdatePacket.createPlayerInitializing(List.of(player)); // Paper - Add Listing API for Player
  
          final List<ServerPlayer> onlinePlayers = com.google.common.collect.Lists.newArrayListWithExpectedSize(this.players.size() - 1); // Paper - Use single player info update packet on join
@@ -14112,7 +14118,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
  
              if (entityplayer1.getBukkitEntity().canSee(bukkitPlayer)) {
                  // Paper start - Add Listing API for Player
-@@ -313,7 +370,7 @@ public abstract class PlayerList {
+@@ -313,7 +374,7 @@ public abstract class PlayerList {
          // Paper start - Configurable player collision; Add to collideRule team if needed
          final net.minecraft.world.scores.Scoreboard scoreboard = this.getServer().getLevel(Level.OVERWORLD).getScoreboard();
          final PlayerTeam collideRuleTeam = scoreboard.getPlayerTeam(this.collideRuleTeamName);
@@ -14121,7 +14127,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
              scoreboard.addPlayerToTeam(player.getScoreboardName(), collideRuleTeam);
          }
          // Paper end - Configurable player collision
-@@ -418,7 +475,7 @@ public abstract class PlayerList {
+@@ -418,7 +479,7 @@ public abstract class PlayerList {
  
      protected void save(final ServerPlayer player) {
          if (!player.getBukkitEntity().isPersistent()) return; // CraftBukkit
@@ -14130,7 +14136,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
          this.playerIo.save(player);
          ServerStatsCounter stats = player.getStats(); // CraftBukkit
          if (stats != null) {
-@@ -452,7 +509,7 @@ public abstract class PlayerList {
+@@ -452,7 +513,7 @@ public abstract class PlayerList {
          // CraftBukkit end
  
          // Paper start - Configurable player collision; Remove from collideRule team if needed
@@ -14139,7 +14145,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
              final net.minecraft.world.scores.Scoreboard scoreBoard = this.server.getLevel(Level.OVERWORLD).getScoreboard();
              final PlayerTeam team = scoreBoard.getPlayerTeam(this.collideRuleTeamName);
              if (player.getTeam() == team && team != null) {
-@@ -500,6 +557,7 @@ public abstract class PlayerList {
+@@ -500,6 +561,7 @@ public abstract class PlayerList {
  
          level.removePlayerImmediately(player, Entity.RemovalReason.UNLOADED_WITH_PLAYER);
          player.retireScheduler(); // Paper - Folia schedulers
@@ -14147,7 +14153,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
          player.getAdvancements().clearTriggers();
          this.players.remove(player);
          this.playersByName.remove(player.getScoreboardName().toLowerCase(java.util.Locale.ROOT)); // Spigot
-@@ -519,8 +577,7 @@ public abstract class PlayerList {
+@@ -519,8 +581,7 @@ public abstract class PlayerList {
          // CraftBukkit start
          // this.broadcastAll(new ClientboundPlayerInfoRemovePacket(List.of(player.getUUID())));
          ClientboundPlayerInfoRemovePacket packet = new ClientboundPlayerInfoRemovePacket(List.of(player.getUUID()));
@@ -14157,7 +14163,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
  
              if (otherPlayer.getBukkitEntity().canSee(player.getBukkitEntity())) {
                  otherPlayer.connection.send(packet);
-@@ -543,7 +600,7 @@ public abstract class PlayerList {
+@@ -543,7 +604,7 @@ public abstract class PlayerList {
          }
      }
      // Paper end - PlayerLoginEvent
@@ -14166,7 +14172,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
          LoginResult whitelistEventResult; // Paper
          // Paper start - Fix MC-158900
          UserBanListEntry ban1;
-@@ -552,7 +609,7 @@ public abstract class PlayerList {
+@@ -552,7 +613,7 @@ public abstract class PlayerList {
              // Paper end - Fix MC-158900
              MutableComponent reason = Component.translatable("multiplayer.disconnect.banned.reason", ban.getReasonMessage());
              if (ban.getExpires() != null) {
@@ -14175,7 +14181,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
              }
  
              return new LoginResult(reason, org.bukkit.event.player.PlayerLoginEvent.Result.KICK_BANNED); // Paper - PlayerLoginEvent
-@@ -565,12 +622,12 @@ public abstract class PlayerList {
+@@ -565,12 +626,12 @@ public abstract class PlayerList {
                  IpBanListEntry ban = this.ipBans.get(address);
                  MutableComponent reason = Component.translatable("multiplayer.disconnect.banned_ip.reason", ban.getReasonMessage());
                  if (ban.getExpires() != null) {
@@ -14190,7 +14196,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
              }
          }
      }
-@@ -590,15 +647,18 @@ public abstract class PlayerList {
+@@ -590,15 +651,18 @@ public abstract class PlayerList {
              dupes.add(serverPlayer);
          }
  
@@ -14212,7 +14218,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
          ServerPlayer.RespawnResult result = serverPlayer.findRespawnPositionAndUseSpawnBlock0(!keepAllPlayerData, TeleportTransition.DO_NOTHING, respawnReason);
          if (result == null) { // disconnected player during the respawn event
              return serverPlayer;
-@@ -746,10 +806,10 @@ public abstract class PlayerList {
+@@ -746,10 +810,10 @@ public abstract class PlayerList {
      public void tick() {
          if (++this.sendAllPlayerInfoIn > 600) {
              // CraftBukkit start
@@ -14226,7 +14232,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
              }
              // CraftBukkit end
              this.sendAllPlayerInfoIn = 0;
-@@ -767,8 +827,8 @@ public abstract class PlayerList {
+@@ -767,8 +831,8 @@ public abstract class PlayerList {
      }
  
      public void broadcastAll(Packet packet, Level world) {
@@ -14237,7 +14243,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
          }
  
      }
-@@ -805,8 +865,7 @@ public abstract class PlayerList {
+@@ -805,8 +869,7 @@ public abstract class PlayerList {
          if (team == null) {
              this.broadcastSystemMessage(message, false);
          } else {
@@ -14247,7 +14253,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
                  if (targetPlayer.getTeam() != team) {
                      targetPlayer.sendSystemMessage(message);
                  }
-@@ -815,10 +874,11 @@ public abstract class PlayerList {
+@@ -815,10 +878,11 @@ public abstract class PlayerList {
      }
  
      public String[] getPlayerNamesArray() {
@@ -14262,7 +14268,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
          }
  
          return names;
-@@ -845,7 +905,9 @@ public abstract class PlayerList {
+@@ -845,7 +909,9 @@ public abstract class PlayerList {
              );
          ServerPlayer player = this.getPlayer(nameAndId.id());
          if (player != null) {
@@ -14273,7 +14279,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
          }
      }
  
-@@ -853,7 +915,11 @@ public abstract class PlayerList {
+@@ -853,7 +919,11 @@ public abstract class PlayerList {
          if (this.ops.remove(nameAndId)) {
              ServerPlayer player = this.getPlayer(nameAndId.id());
              if (player != null) {
@@ -14286,7 +14292,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
              }
          }
      }
-@@ -883,8 +949,8 @@ public abstract class PlayerList {
+@@ -883,8 +953,8 @@ public abstract class PlayerList {
      }
  
      // Paper start - whitelist verify event / login event
@@ -14297,7 +14303,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
          final io.papermc.paper.event.player.PlayerServerFullCheckEvent fullCheckEvent = new io.papermc.paper.event.player.PlayerServerFullCheckEvent(
              new com.destroystokyo.paper.profile.CraftPlayerProfile(nameAndId),
              io.papermc.paper.adventure.PaperAdventure.asAdventure(currentResult.message),
-@@ -939,8 +1005,7 @@ public abstract class PlayerList {
+@@ -939,8 +1009,7 @@ public abstract class PlayerList {
          final ResourceKey<Level> dimension,
          final Packet<?> packet
      ) {
@@ -14307,7 +14313,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
              // CraftBukkit start - Test if player receiving packet can see the source of the packet
              if (except != null && !player.getBukkitEntity().canSee(except.getBukkitEntity())) {
                 continue;
-@@ -963,12 +1028,18 @@ public abstract class PlayerList {
+@@ -963,12 +1032,18 @@ public abstract class PlayerList {
      }
      public void saveAll(final int interval) {
          // Paper end - Incremental chunk and player saving
@@ -14329,7 +14335,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
                  this.save(player);
                  if (interval != -1 && ++numSaved >= io.papermc.paper.configuration.GlobalConfiguration.get().players.autoSave.maxPerTick()) {
                      break;
-@@ -976,7 +1047,7 @@ public abstract class PlayerList {
+@@ -976,7 +1051,7 @@ public abstract class PlayerList {
              }
              }
          // Paper end - Incremental chunk and player saving
@@ -14338,7 +14344,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
      }
  
      public UserWhiteList getWhiteList() {
-@@ -1085,6 +1156,27 @@ public abstract class PlayerList {
+@@ -1085,6 +1160,27 @@ public abstract class PlayerList {
      }
      public void removeAllForShutdown(final boolean isRestarting) {
          // Paper end - restart reasons
@@ -14366,7 +14372,7 @@ index 59f42353635eefd57c1b8c1aa23ea0f6fdfee5da..17d3aecf778dd97eb594d1520afff0cc
          for (ServerPlayer player : List.copyOf(this.players)) {
              // Paper start - restart reasons
              final Component reason = io.papermc.paper.adventure.PaperAdventure.asVanilla(
-@@ -1104,7 +1196,7 @@ public abstract class PlayerList {
+@@ -1104,7 +1200,7 @@ public abstract class PlayerList {
          }
  
          // Paper start - Configurable player collision; Remove collideRule team if it exists
