@@ -1,4 +1,5 @@
 pluginManagement {
+    includeBuild("../paperweight")
     repositories {
         gradlePluginPortal()
         mavenLocal()
@@ -8,6 +9,7 @@ pluginManagement {
 
 plugins {
     id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
+    id("io.papermc.papercut.settings") version "0.0.1-SNAPSHOT"
 }
 
 if (!file("folia-server/build.gradle.kts").exists()) {
