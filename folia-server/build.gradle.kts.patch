@@ -1,29 +1,13 @@
 --- a/paper-server/build.gradle.kts
 +++ b/paper-server/build.gradle.kts
-@@ -21,15 +_,32 @@
- 
- paperweight {
-     minecraftVersion = providers.gradleProperty("mcVersion")
-+    filterPatches = false
-     gitFilePatches = false
- 
-+    val fork = forks.register("folia") {
-+        upstream.patchDir("paperServer") {
-+            upstreamPath = "paper-server"
-+            excludes = setOf("src/minecraft", "patches", "build.gradle.kts")
-+            patchesDir = rootDirectory.dir("folia-server/paper-patches")
-+            outputDir = rootDirectory.dir("paper-server")
-+        }
-+    }
-+
-+    activeFork = fork
-+
-+
-     //updatingMinecraft {
-     //    oldPaperCommit = "26e0e6344fe7625e70cdf32b89e7aea11d6fb3b2"
-     //}
+@@ -19,8 +_,16 @@
+     paperclip(libs.paperclip)
  }
  
++paperweight {
++    bundlerJarName = "folia"
++}
++
  paperCheckstyle {
 -    directoriesToSkipFile = layout.projectDirectory.file(".checkstyle/ignored_directories.txt")
 +    directoriesToSkipFile = layout.projectDirectory.file("../paper-server/.checkstyle/ignored_directories.txt")
@@ -33,8 +17,8 @@
 +    overrideConfigFile.set(layout.projectDirectory.file("../paper-server/.checkstyle/checkstyle.xml"))
  }
  
- tasks.generateDevelopmentBundle {
-@@ -93,6 +_,17 @@
+ abstract class Services {
+@@ -40,6 +_,16 @@
      }
  }
  
@@ -51,31 +35,22 @@
  
  configurations.consumable("runtimeConfiguration") {
      attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
-@@ -114,12 +_,13 @@
+@@ -58,12 +_,13 @@
  }
  
  dependencies {
 -    implementation(project(":paper-api"))
 +    implementation(project(":folia-api"))
-     implementation(platform("ca.spottedleaf.leafpile:bom:1.3.3"))
-     implementation("ca.spottedleaf.leafpile:common")
-     implementation("ca.spottedleaf.leafpile:concurrentutil")
-     implementation("ca.spottedleaf.leafpile:converter")
-     implementation("ca.spottedleaf.leafpile:ioutil")
-+    implementation("ca.spottedleaf.leafpile:profiler")
-     implementation("org.jline:jline-terminal-ffm:4.7.1")
-     implementation(platform("io.papermc.pearl:pearl-bom:0.0.2"))
-     implementation("io.papermc.pearl:pearl-console-log4j")
-@@ -164,7 +_,7 @@
- 
-     // Spark
-     implementation("me.lucko:spark-api:0.1-20240720.200737-2")
--    implementation("me.lucko:spark-paper:1.10.191")
-+    implementation("me.lucko:spark-paper:1.10.204-folia-dev")
- }
- 
- tasks.jar {
-@@ -179,14 +_,14 @@
+     implementation(platform(libs.leafpile.bom))
+     implementation(libs.leafpile.common)
+     implementation(libs.leafpile.concurrentutil)
+     implementation(libs.leafpile.converter)
+     implementation(libs.leafpile.ioutil)
++    implementation(libs.leafpile.profiler)
+     implementation(libs.jline.terminal.ffm)
+     implementation(platform(libs.pearl.bom))
+     implementation(libs.pearl.console.log4j)
+@@ -114,14 +_,14 @@
          val gitBranch = git.exec(providers, "rev-parse", "--abbrev-ref", "HEAD").get().trim()
          attributes(
              "Main-Class" to "org.bukkit.craftbukkit.Main",
@@ -94,7 +69,7 @@
              "Build-Number" to (build ?: ""),
              "Build-Time" to buildTime.toString(),
              "Git-Branch" to gitBranch,
-@@ -264,7 +_,7 @@
+@@ -176,7 +_,7 @@
      )
  }
  
@@ -103,7 +78,7 @@
  idea {
      module {
          generatedSourceDirs.add(generatedDir.toFile())
-@@ -347,7 +_,7 @@
+@@ -250,7 +_,7 @@
  }
  
  fill {

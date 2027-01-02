@@ -1,1 +1,1 @@
-./gradlew applyAllPatches
+./papercutw apply
