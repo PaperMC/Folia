@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luck <git@lucko.me>
+Date: Sat, 12 Dec 2026 21:03:13 +0000
+Subject: [PATCH] spark
+
+
+diff --git a/src/main/java/io/papermc/paper/SparksFly.java b/src/main/java/io/papermc/paper/SparksFly.java
+index 2ad5b9b0b7e18780ee73310451d9fa73f44c4bdb..8486c73bbc78a673e8b70d6adb9bd87a57f285f6 100644
+--- a/src/main/java/io/papermc/paper/SparksFly.java
++++ b/src/main/java/io/papermc/paper/SparksFly.java
+@@ -4,6 +4,9 @@ import io.papermc.paper.configuration.GlobalConfiguration;
+ import io.papermc.paper.plugin.entrypoint.classloader.group.PaperPluginClassLoaderStorage;
+ import io.papermc.paper.plugin.provider.classloader.ConfiguredPluginClassLoader;
+ import io.papermc.paper.plugin.provider.classloader.PaperClassLoaderStorage;
++import io.papermc.paper.threadedregions.ThreadedRegionizer;
++import io.papermc.paper.threadedregions.TickRegionScheduler;
++import io.papermc.paper.threadedregions.TickRegions;
+ import io.papermc.paper.util.MCUtil;
+ import java.util.Collection;
+ import java.util.List;
+@@ -53,6 +56,13 @@ public final class SparksFly {
+                 io.papermc.paper.threadedregions.RegionizedServer.getInstance().addTask(this.catching(runnable, "synchronous")); // Folia - region threading
+             }
+ 
++            // Folia start - spark
++            @Override
++            public String getRegionThreadNamePrefix() {
++                return TickRegionScheduler.THREAD_NAME_PREFIX;
++            }
++            // Folia end - spark
++
+             private Runnable catching(final Runnable runnable, final String type) {
+                 return () -> {
+                     try {
+@@ -159,6 +169,24 @@ public final class SparksFly {
+         this.spark.onServerTickEnd(duration);
+     }
+ 
++    // Folia start - spark
++    public void regionTickStart(final TickRegions.TickRegionData region, final long startTime) {
++        this.spark.onRegionTickStart(region, startTime);
++    }
++
++    public void regionTickEnd(final TickRegions.TickRegionData region, final long startTime, final long endTime, final boolean fullTick) {
++        this.spark.onRegionTickEnd(region, startTime, endTime, fullTick);
++    }
++
++    public void regionSplit(final ThreadedRegionizer.ThreadedRegion<?, ?> region, final List<? extends ThreadedRegionizer.ThreadedRegion<?, ?>> into) {
++        this.spark.onRegionSplit(region, into);
++    }
++
++    public void regionMerge(final ThreadedRegionizer.ThreadedRegion<?, ?> region, final ThreadedRegionizer.ThreadedRegion<?, ?> into) {
++        this.spark.onRegionMerge(region, into);
++    }
++    // Folia end - spark
++
+     void executeCommand(final CommandSender sender, final String[] args) {
+         this.spark.executeCommand(sender, args);
+     }
+diff --git a/src/main/java/io/papermc/paper/plugin/provider/source/FileProviderSource.java b/src/main/java/io/papermc/paper/plugin/provider/source/FileProviderSource.java
+index 9661f033bbb2c00073f1c891e1411c2a9943a37a..ade684441e7d004674e8a8bc0d4e6307c99d8f5a 100644
+--- a/src/main/java/io/papermc/paper/plugin/provider/source/FileProviderSource.java
++++ b/src/main/java/io/papermc/paper/plugin/provider/source/FileProviderSource.java
+@@ -76,7 +76,7 @@ public class FileProviderSource implements ProviderSource<Path, Path> {
+         }
+ 
+         final PluginMeta config = type.getConfig(file);
+-        if ((config.getName().equals("spark") && config.getMainClass().equals("me.lucko.spark.bukkit.BukkitSparkPlugin")) && !SparksFly.isPluginPreferred()) {
++        if ((config.getName().equals("spark") && (config.getMainClass().equals("me.lucko.spark.bukkit.BukkitSparkPlugin") || config.getMainClass().equals("me.lucko.spark.folia.FoliaSparkPlugin"))) && !SparksFly.isPluginPreferred()) { // Folia - spark
+             LOGGER.info("The spark plugin will not be loaded as this server bundles the spark profiler.");
+             return;
+         }

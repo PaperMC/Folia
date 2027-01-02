@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luck <git@lucko.me>
+Date: Sat, 12 Dec 2026 21:07:17 +0000
+Subject: [PATCH] spark
+
+
+diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+index 5a72fa0d72bfdb927293abe921c57f6ae964a6ec..7497097f6ef0e7bf8a189118a1c992b6cd3f18ba 100644
+--- a/io/papermc/paper/threadedregions/TickRegionScheduler.java
++++ b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+@@ -49,6 +49,8 @@ public final class TickRegionScheduler {
+     }
+     // Folia end - watchdog
+ 
++    public static final String THREAD_NAME_PREFIX = "Folia Region Scheduler Thread #"; // Folia - spark
++
+     private final Scheduler scheduler;
+ 
+     public static enum SchedulerType {
+@@ -66,7 +68,7 @@ public final class TickRegionScheduler {
+ 
+             @Override
+             public Thread newThread(final Runnable run) {
+-                final Thread ret = new TickThreadRunner(this.threadGroup, run, "Folia Region Scheduler Thread #" + this.idGenerator.getAndIncrement());
++                final Thread ret = new TickThreadRunner(this.threadGroup, run, THREAD_NAME_PREFIX + this.idGenerator.getAndIncrement()); // Folia - spark
+                 ret.setUncaughtExceptionHandler(TickRegionScheduler.this::uncaughtException);
+                 return ret;
+             }
+@@ -391,6 +393,7 @@ public final class TickRegionScheduler {
+ 
+             final FoliaWatchdogThread.RunningTick runningTick = new FoliaWatchdogThread.RunningTick(tickStart, this, Thread.currentThread()); // Folia - watchdog
+             WATCHDOG_THREAD.addTick(runningTick); // Folia - watchdog
++            MinecraftServer.getServer().server.spark.regionTickStart(this.region, tickStart); // Folia - spark
+             try {
+                 this.runRegionTasks(() -> {
+                     return !RegionScheduleHandle.this.cancelled.get() && canContinue.getAsBoolean();
+@@ -413,6 +416,7 @@ public final class TickRegionScheduler {
+                 if (this.region != null) {
+                     TickRegionScheduler.setTickingRegion(null);
+                 }
++                MinecraftServer.getServer().server.spark.regionTickEnd(this.region, tickStart, tickEnd, false); // Folia - spark
+             }
+ 
+             return this.markNotTicking() && !this.cancelled.get();
+@@ -476,6 +480,7 @@ public final class TickRegionScheduler {
+ 
+             final FoliaWatchdogThread.RunningTick runningTick = new FoliaWatchdogThread.RunningTick(tickStart, this, Thread.currentThread()); // Folia - region threading
+             WATCHDOG_THREAD.addTick(runningTick); // Folia - region threading
++            MinecraftServer.getServer().server.spark.regionTickStart(this.region, tickStart); // Folia - spark
+             try {
+                 // next start isn't updated until the end of this tick
+                 this.tickRegion(tickCount, tickStart, scheduledEnd);
+@@ -505,6 +510,7 @@ public final class TickRegionScheduler {
+                 if (this.region != null) {
+                     TickRegionScheduler.setTickingRegion(null);
+                 }
++                MinecraftServer.getServer().server.spark.regionTickEnd(this.region, tickStart, tickEnd, true); // Folia - spark
+             }
+ 
+             // Only AFTER updating the tickStart
+diff --git a/io/papermc/paper/threadedregions/TickRegions.java b/io/papermc/paper/threadedregions/TickRegions.java
+index a6ab9cb01f4f49f5f44b6ed324fa6d51139aabb6..ee2ea4eccabdf671265edc0c2cfef7da22de0005 100644
+--- a/io/papermc/paper/threadedregions/TickRegions.java
++++ b/io/papermc/paper/threadedregions/TickRegions.java
+@@ -136,6 +136,7 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+             profiler.profilerGroup.preMerge(from, into);
+         }
+         // Folia end - profiler
++        MinecraftServer.getServer().server.spark.regionMerge(from, into); // Folia - spark
+     }
+ 
+     @Override
+@@ -147,6 +148,7 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+             profiler.profilerGroup.preSplit(from, into);
+         }
+         // Folia end - profiler
++        MinecraftServer.getServer().server.spark.regionSplit(from, into); // Folia - spark
+     }
+ 
+     public static final class TickRegionSectionData implements ThreadedRegionizer.ThreadedRegionSectionData {}
